@@ -35,7 +35,7 @@ impl InterfaceName {
     /// `Management1` → `ma1`. A name matching no known prefix passes
     /// through unchanged, so an operator can also configure a raw kernel
     /// name directly.
-    pub fn kernel_name(&self) -> String {
+    pub fn kernel_name(&self) -> KernelInterfaceName {
         const PREFIXES: [(&str, &str); 5] = [
             ("ethernet", "et"),
             ("management", "ma"),
@@ -52,7 +52,69 @@ impl InterfaceName {
                     .map(|rest| format!("{kernel}{rest}"))
             })
             .unwrap_or(lower);
-        mapped.replace('/', "_")
+        KernelInterfaceName(mapped.replace('/', "_"))
+    }
+}
+
+/// A Linux kernel netdev name (`et49_1`, `vlan100`, ...) as opposed to an
+/// EOS CLI [`InterfaceName`] (`Ethernet49/1`, `Vlan100`, ...) — the two
+/// are semantically different strings that must never be mixed up, since
+/// handing an EOS name to `SO_BINDTODEVICE`/`/sys/class/net` fails
+/// silently-ish at runtime. Only constructible via
+/// [`InterfaceName::kernel_name`].
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct KernelInterfaceName(String);
+
+impl KernelInterfaceName {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for KernelInterfaceName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// An Ethernet MAC address, e.g. the upstream interface's hardware
+/// address used to derive the client [`Duid`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct MacAddress([u8; 6]);
+
+impl MacAddress {
+    pub fn new(octets: [u8; 6]) -> Self {
+        Self(octets)
+    }
+
+    pub fn octets(&self) -> [u8; 6] {
+        self.0
+    }
+}
+
+impl std::str::FromStr for MacAddress {
+    type Err = TypeError;
+
+    /// Parse the colon-separated form Linux exposes in
+    /// `/sys/class/net/<netdev>/address`, e.g. `98:5d:82:a1:17:a1`.
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let mut octets = [0u8; 6];
+        let parts: Vec<&str> = text.split(':').collect();
+        if parts.len() != 6 {
+            return Err(TypeError::MalformedMacAddress(text.to_string()));
+        }
+        for (octet, part) in octets.iter_mut().zip(&parts) {
+            *octet = u8::from_str_radix(part, 16)
+                .map_err(|_| TypeError::MalformedMacAddress(text.to_string()))?;
+        }
+        Ok(Self(octets))
+    }
+}
+
+impl fmt::Display for MacAddress {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let [a, b, c, d, e, g] = self.0;
+        write!(f, "{a:02x}:{b:02x}:{c:02x}:{d:02x}:{e:02x}:{g:02x}")
     }
 }
 
@@ -113,6 +175,10 @@ impl fmt::Display for DownstreamInterface {
 pub struct PrefixLen(u8);
 
 impl PrefixLen {
+    /// The length of every downstream prefix (design brief §4: fixed /64
+    /// per downstream interface).
+    pub const SLASH64: PrefixLen = PrefixLen(64);
+
     pub const fn new(len: u8) -> Result<Self, TypeError> {
         if len > 128 {
             return Err(TypeError::PrefixLenOutOfRange(len));
@@ -278,8 +344,54 @@ impl fmt::Display for DownstreamPrefix {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Duid(Vec<u8>);
 
+/// RFC 8415 §11.2's DUID-LLT epoch: midnight (UTC), January 1, 2000.
+const DUID_TIME_EPOCH_UNIX_SECS: u64 = 946_684_800;
+
 impl Duid {
+    const TYPE_LLT: u16 = 1;
+    const TYPE_LL: u16 = 3;
+    const HTYPE_ETHERNET: u16 = 1;
+
     pub fn new(bytes: Vec<u8>) -> Self {
+        Self(bytes)
+    }
+
+    /// A DUID-LLT (link-layer address plus time) from the upstream
+    /// interface's MAC address, per design brief §8. Generate once and
+    /// persist (§11) — regenerating would look like a new client to the
+    /// server.
+    ///
+    /// The DUID-LL/LLT bytes are built by hand (RFC 8415 §11.3/§11.4)
+    /// rather than via `dhcproto`'s `Duid::link_layer*`, whose signature
+    /// takes the link-layer address as a 16-byte `Ipv6Addr` and always
+    /// writes all 16 bytes — not the exactly-6-byte field Ethernet
+    /// requires.
+    pub fn llt(mac: MacAddress, now: std::time::SystemTime) -> Self {
+        let secs_since_2000 = now
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs()
+            .saturating_sub(DUID_TIME_EPOCH_UNIX_SECS);
+        let time_field = (secs_since_2000 % (u32::MAX as u64)) as u32;
+
+        let mac = mac.octets();
+        let mut bytes = Vec::with_capacity(8 + mac.len());
+        bytes.extend_from_slice(&Self::TYPE_LLT.to_be_bytes());
+        bytes.extend_from_slice(&Self::HTYPE_ETHERNET.to_be_bytes());
+        bytes.extend_from_slice(&time_field.to_be_bytes());
+        bytes.extend_from_slice(&mac);
+        Self(bytes)
+    }
+
+    /// A DUID-LL (link-layer address only, no time) — the fallback noted
+    /// in design brief §8 if a stable time source isn't available at
+    /// first boot.
+    pub fn ll(mac: MacAddress) -> Self {
+        let mac = mac.octets();
+        let mut bytes = Vec::with_capacity(4 + mac.len());
+        bytes.extend_from_slice(&Self::TYPE_LL.to_be_bytes());
+        bytes.extend_from_slice(&Self::HTYPE_ETHERNET.to_be_bytes());
+        bytes.extend_from_slice(&mac);
         Self(bytes)
     }
 
@@ -293,7 +405,7 @@ impl Duid {
 pub struct Iaid(u32);
 
 impl Iaid {
-    pub fn new(value: u32) -> Self {
+    pub const fn new(value: u32) -> Self {
         Self(value)
     }
 
@@ -369,7 +481,7 @@ mod tests {
             ("Management1", "ma1"),
         ] {
             assert_eq!(
-                InterfaceName::new(eos).unwrap().kernel_name(),
+                InterfaceName::new(eos).unwrap().kernel_name().as_str(),
                 kernel,
                 "for {eos}"
             );
@@ -387,11 +499,47 @@ mod tests {
             ("vlan100", "vlan100"),
         ] {
             assert_eq!(
-                InterfaceName::new(input).unwrap().kernel_name(),
+                InterfaceName::new(input).unwrap().kernel_name().as_str(),
                 kernel,
                 "for {input}"
             );
         }
+    }
+
+    #[test]
+    fn mac_address_parses_sysfs_form_and_rejects_malformed() {
+        let mac: MacAddress = "00:1c:73:aa:bb:cc".parse().unwrap();
+        assert_eq!(mac.octets(), [0x00, 0x1c, 0x73, 0xaa, 0xbb, 0xcc]);
+        assert_eq!(mac.to_string(), "00:1c:73:aa:bb:cc");
+
+        assert!("not-a-mac".parse::<MacAddress>().is_err());
+        assert!("00:1c:73:aa:bb".parse::<MacAddress>().is_err());
+        assert!("00:1c:73:aa:bb:zz".parse::<MacAddress>().is_err());
+    }
+
+    #[test]
+    fn duid_llt_encodes_type_htype_time_and_mac() {
+        let mac = MacAddress::new([0x00, 0x1c, 0x73, 0xaa, 0xbb, 0xcc]);
+        let now =
+            std::time::UNIX_EPOCH + Duration::from_secs(super::DUID_TIME_EPOCH_UNIX_SECS + 100);
+        let duid = Duid::llt(mac, now);
+        let bytes = duid.as_bytes();
+        assert_eq!(bytes.len(), 14);
+        assert_eq!(&bytes[0..2], &1u16.to_be_bytes()); // DUID-LLT
+        assert_eq!(&bytes[2..4], &1u16.to_be_bytes()); // Ethernet
+        assert_eq!(&bytes[4..8], &100u32.to_be_bytes());
+        assert_eq!(&bytes[8..14], &mac.octets());
+    }
+
+    #[test]
+    fn duid_ll_encodes_type_htype_and_mac() {
+        let mac = MacAddress::new([1, 2, 3, 4, 5, 6]);
+        let duid = Duid::ll(mac);
+        let bytes = duid.as_bytes();
+        assert_eq!(bytes.len(), 10);
+        assert_eq!(&bytes[0..2], &3u16.to_be_bytes()); // DUID-LL
+        assert_eq!(&bytes[2..4], &1u16.to_be_bytes()); // Ethernet
+        assert_eq!(&bytes[4..10], &mac.octets());
     }
 
     #[test]

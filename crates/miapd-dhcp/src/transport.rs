@@ -4,7 +4,7 @@
 //! so the interface scope matters.
 
 use async_trait::async_trait;
-use miapd_core::types::UpstreamInterface;
+use miapd_core::types::{KernelInterfaceName, UpstreamInterface};
 use socket2::{Domain, Protocol, Socket, Type};
 use std::ffi::CString;
 use std::io;
@@ -40,11 +40,11 @@ impl UdpTransport {
         // `vlan100`, ...), not their CLI names — see
         // `InterfaceName::kernel_name`.
         let name = interface.name().kernel_name();
-        let scope_id = interface_index(&name)?;
+        let scope_id = Self::interface_index(&name)?;
 
         let socket = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP))?;
         socket.set_reuse_address(true)?;
-        socket.bind_device(Some(name.as_bytes()))?;
+        socket.bind_device(Some(name.as_str().as_bytes()))?;
         socket.bind(&SocketAddrV6::new(Ipv6Addr::UNSPECIFIED, CLIENT_PORT, 0, 0).into())?;
         socket.set_nonblocking(true)?;
 
@@ -53,17 +53,19 @@ impl UdpTransport {
             dest: SocketAddrV6::new(ALL_DHCP_RELAY_AGENTS_AND_SERVERS, SERVER_PORT, 0, scope_id),
         })
     }
-}
 
-fn interface_index(name: &str) -> io::Result<u32> {
-    let c_name = CString::new(name).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-    // Safety: `if_nametoindex` only reads `c_name` for the duration of the
-    // call; `c_name` is a valid NUL-terminated string until dropped.
-    let idx = unsafe { libc::if_nametoindex(c_name.as_ptr()) };
-    if idx == 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(idx)
+    fn interface_index(name: &KernelInterfaceName) -> io::Result<u32> {
+        let c_name = CString::new(name.as_str())
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+        // Safety: `if_nametoindex` only reads `c_name` for the duration of
+        // the call; `c_name` is a valid NUL-terminated string until
+        // dropped.
+        let idx = unsafe { libc::if_nametoindex(c_name.as_ptr()) };
+        if idx == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(idx)
+        }
     }
 }
 

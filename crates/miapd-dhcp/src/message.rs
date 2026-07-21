@@ -18,11 +18,11 @@ pub struct MessageFactory {
     pub prefix_hint_len: PrefixHintLen,
 }
 
-fn elapsed_time_centiseconds(elapsed: Duration) -> u16 {
-    (elapsed.as_millis() / 10).min(u16::MAX as u128) as u16
-}
-
 impl MessageFactory {
+    fn elapsed_time_centiseconds(elapsed: Duration) -> u16 {
+        (elapsed.as_millis() / 10).min(u16::MAX as u128) as u16
+    }
+
     fn iaprefix_hint(&self) -> IAPrefix {
         IAPrefix {
             preferred_lifetime: 0,
@@ -38,7 +38,9 @@ impl MessageFactory {
         msg.opts_mut()
             .insert(DhcpOption::ClientId(self.client_duid.as_bytes().to_vec()));
         msg.opts_mut()
-            .insert(DhcpOption::ElapsedTime(elapsed_time_centiseconds(elapsed)));
+            .insert(DhcpOption::ElapsedTime(Self::elapsed_time_centiseconds(
+                elapsed,
+            )));
         msg
     }
 
@@ -151,99 +153,120 @@ pub enum LeaseExtractError {
     Status { status: Status, message: String },
 }
 
-/// Extract the server's DUID from a message's ServerId option, if present.
-pub fn server_duid(msg: &v6::Message) -> Option<Duid> {
-    match msg.opts().get(v6::OptionCode::ServerId) {
-        Some(DhcpOption::ServerId(bytes)) => Some(Duid::new(bytes.clone())),
-        _ => None,
-    }
+/// Typed read access to the IA_PD content of received DHCPv6 messages —
+/// implemented on `dhcproto`'s [`v6::Message`], since that's the type
+/// these operations belong to.
+pub trait Dhcp6MessageExt {
+    /// The server's DUID from the ServerId option, if present.
+    fn server_duid(&self) -> Option<Duid>;
+
+    /// The lease carried in the message's IA_PD, honouring any top-level
+    /// or per-IA_PD `StatusCode` (e.g. `NoPrefixAvail`, design brief §8).
+    fn iapd_lease(&self) -> Result<IaPdLease, LeaseExtractError>;
+
+    /// The raw `IAPrefix` from the message's IA_PD, for building the
+    /// follow-up Request from an Advertise — same live-prefix preference
+    /// as [`Self::iapd_lease`].
+    fn advertised_iaprefix(&self) -> Option<IAPrefix>;
 }
 
-/// Extract the lease carried in a message's IA_PD, honouring any
-/// top-level or per-IA_PD `StatusCode` (e.g. `NoPrefixAvail`, design brief
-/// §8).
-pub fn extract_lease(msg: &v6::Message) -> Result<IaPdLease, LeaseExtractError> {
-    if let Some(DhcpOption::StatusCode(v6::StatusCode { status, msg: text })) =
-        msg.opts().get(v6::OptionCode::StatusCode)
-    {
-        if *status != Status::Success {
-            return Err(LeaseExtractError::Status {
-                status: *status,
-                message: text.clone(),
-            });
-        }
-    }
-
-    let Some(DhcpOption::IAPD(iapd)) = msg.opts().get(v6::OptionCode::IAPD) else {
-        return Err(LeaseExtractError::NoIaPd);
-    };
-
-    if let Some(DhcpOption::StatusCode(v6::StatusCode { status, msg: text })) =
-        iapd.opts.get(v6::OptionCode::StatusCode)
-    {
-        if *status != Status::Success {
-            return Err(LeaseExtractError::Status {
-                status: *status,
-                message: text.clone(),
-            });
-        }
-    }
-
-    let Some(prefix) = best_iaprefix(iapd) else {
-        return Err(LeaseExtractError::NoIaPrefix);
-    };
-
-    let net = ipnet::Ipv6Net::new(prefix.prefix_ip, prefix.prefix_len).unwrap_or_else(|_| {
-        ipnet::Ipv6Net::new(prefix.prefix_ip, 128).expect("128 is always valid")
-    });
-
-    Ok(IaPdLease {
-        prefix: DelegatedPrefix::new(net.trunc()),
-        t1: iapd.t1,
-        t2: iapd.t2,
-        preferred_lifetime: PreferredLifetime(LifetimeSeconds::from_raw(prefix.preferred_lifetime)),
-        valid_lifetime: ValidLifetime(LifetimeSeconds::from_raw(prefix.valid_lifetime)),
-    })
-}
-
-/// Choose which `IAPrefix` to act on from an IA_PD that may carry
-/// several. RFC 8415 §18.2.10.1: a server migrating a client to a new
-/// delegation can return the old prefix with zero lifetimes *alongside*
-/// the new one in a single Reply — following the old first-listed prefix
-/// blindly would misread that as a withdrawal. Prefer the live prefix
-/// with the longest valid lifetime; only when every prefix is
-/// zero-lifetime (a pure withdrawal) return one of those, so callers see
-/// `valid == 0` and treat the lease as gone. (Current scope is a single
-/// delegation — §18 — so if a server delegates several live prefixes we
-/// keep the longest-lived one.)
-fn best_iaprefix(iapd: &v6::IAPD) -> Option<&IAPrefix> {
-    let prefixes: Vec<&IAPrefix> = iapd
-        .opts
-        .get_all(v6::OptionCode::IAPrefix)
-        .into_iter()
-        .flatten()
-        .filter_map(|opt| match opt {
-            DhcpOption::IAPrefix(p) => Some(p),
+impl Dhcp6MessageExt for v6::Message {
+    fn server_duid(&self) -> Option<Duid> {
+        match self.opts().get(v6::OptionCode::ServerId) {
+            Some(DhcpOption::ServerId(bytes)) => Some(Duid::new(bytes.clone())),
             _ => None,
+        }
+    }
+
+    fn iapd_lease(&self) -> Result<IaPdLease, LeaseExtractError> {
+        if let Some(DhcpOption::StatusCode(v6::StatusCode { status, msg: text })) =
+            self.opts().get(v6::OptionCode::StatusCode)
+        {
+            if *status != Status::Success {
+                return Err(LeaseExtractError::Status {
+                    status: *status,
+                    message: text.clone(),
+                });
+            }
+        }
+
+        let Some(DhcpOption::IAPD(iapd)) = self.opts().get(v6::OptionCode::IAPD) else {
+            return Err(LeaseExtractError::NoIaPd);
+        };
+
+        if let Some(DhcpOption::StatusCode(v6::StatusCode { status, msg: text })) =
+            iapd.opts.get(v6::OptionCode::StatusCode)
+        {
+            if *status != Status::Success {
+                return Err(LeaseExtractError::Status {
+                    status: *status,
+                    message: text.clone(),
+                });
+            }
+        }
+
+        let Some(prefix) = iapd.best_iaprefix() else {
+            return Err(LeaseExtractError::NoIaPrefix);
+        };
+
+        let net = ipnet::Ipv6Net::new(prefix.prefix_ip, prefix.prefix_len).unwrap_or_else(|_| {
+            ipnet::Ipv6Net::new(prefix.prefix_ip, 128).expect("128 is always valid")
+        });
+
+        Ok(IaPdLease {
+            prefix: DelegatedPrefix::new(net.trunc()),
+            t1: iapd.t1,
+            t2: iapd.t2,
+            preferred_lifetime: PreferredLifetime(LifetimeSeconds::from_raw(
+                prefix.preferred_lifetime,
+            )),
+            valid_lifetime: ValidLifetime(LifetimeSeconds::from_raw(prefix.valid_lifetime)),
         })
-        .collect();
-    prefixes
-        .iter()
-        .copied()
-        .filter(|p| p.valid_lifetime != 0)
-        // Raw ordering is correct here: 0xffff_ffff (infinite) compares
-        // greater than every finite lifetime.
-        .max_by_key(|p| p.valid_lifetime)
-        .or_else(|| prefixes.first().copied())
+    }
+
+    fn advertised_iaprefix(&self) -> Option<IAPrefix> {
+        match self.opts().get(v6::OptionCode::IAPD) {
+            Some(DhcpOption::IAPD(iapd)) => iapd.best_iaprefix().cloned(),
+            _ => None,
+        }
+    }
 }
 
-/// The raw `IAPrefix` from a message's IA_PD, for building the follow-up
-/// Request from an Advertise — same live-prefix preference as
-/// [`extract_lease`].
-pub fn extract_iaprefix(msg: &v6::Message) -> Option<IAPrefix> {
-    match msg.opts().get(v6::OptionCode::IAPD) {
-        Some(DhcpOption::IAPD(iapd)) => best_iaprefix(iapd).cloned(),
-        _ => None,
+/// Prefix selection on `dhcproto`'s [`v6::IAPD`], private to this module.
+trait IaPdExt {
+    fn best_iaprefix(&self) -> Option<&IAPrefix>;
+}
+
+impl IaPdExt for v6::IAPD {
+    /// Choose which `IAPrefix` to act on from an IA_PD that may carry
+    /// several. RFC 8415 §18.2.10.1: a server migrating a client to a new
+    /// delegation can return the old prefix with zero lifetimes
+    /// *alongside* the new one in a single Reply — following the old
+    /// first-listed prefix blindly would misread that as a withdrawal.
+    /// Prefer the live prefix with the longest valid lifetime; only when
+    /// every prefix is zero-lifetime (a pure withdrawal) return one of
+    /// those, so callers see `valid == 0` and treat the lease as gone.
+    /// (Current scope is a single delegation — §18 — so if a server
+    /// delegates several live prefixes we keep the longest-lived one.)
+    fn best_iaprefix(&self) -> Option<&IAPrefix> {
+        let prefixes: Vec<&IAPrefix> = self
+            .opts
+            .get_all(v6::OptionCode::IAPrefix)
+            .into_iter()
+            .flatten()
+            .filter_map(|opt| match opt {
+                DhcpOption::IAPrefix(p) => Some(p),
+                _ => None,
+            })
+            .collect();
+        prefixes
+            .iter()
+            .copied()
+            .filter(|p| p.valid_lifetime != 0)
+            // Raw ordering is correct here: 0xffff_ffff (infinite)
+            // compares greater than every finite lifetime.
+            .max_by_key(|p| p.valid_lifetime)
+            .or_else(|| prefixes.first().copied())
     }
 }
 
@@ -302,7 +325,7 @@ mod tests {
             Some(DhcpOption::ServerId(bytes)) => assert_eq!(bytes, server_duid.as_bytes()),
             other => panic!("expected ServerId, got {other:?}"),
         }
-        assert_eq!(extract_iaprefix(&msg), Some(advertised));
+        assert_eq!(msg.advertised_iaprefix(), Some(advertised));
 
         let decoded = roundtrip(&msg);
         assert_eq!(msg, decoded);
@@ -340,7 +363,7 @@ mod tests {
             opts: ia_opts,
         }));
 
-        let lease = extract_lease(&msg).unwrap();
+        let lease = msg.iapd_lease().unwrap();
         assert_eq!(lease.prefix.net(), "2001:db8:abcd::/56".parse().unwrap());
         assert_eq!(lease.t1, 900);
         assert_eq!(lease.t2, 1440);
@@ -380,7 +403,7 @@ mod tests {
             iaprefix("2001:db8:abcd::", 56, 0, 0),
             iaprefix("2001:db8:beef::", 56, 3600, 1800),
         ]);
-        let lease = extract_lease(&msg).unwrap();
+        let lease = msg.iapd_lease().unwrap();
         assert_eq!(lease.prefix.net(), "2001:db8:beef::/56".parse().unwrap());
         assert_eq!(lease.valid_lifetime.0, LifetimeSeconds::Finite(3600));
 
@@ -390,7 +413,7 @@ mod tests {
             iaprefix("2001:db8:abcd::", 56, 0, 0),
         ]);
         assert_eq!(
-            extract_lease(&msg).unwrap().prefix.net(),
+            msg.iapd_lease().unwrap().prefix.net(),
             "2001:db8:beef::/56".parse().unwrap()
         );
     }
@@ -400,7 +423,7 @@ mod tests {
         // A pure withdrawal (every prefix zero-lifetime) must still come
         // through with valid == 0 so the client takes the Lost path.
         let msg = reply_with_prefixes(vec![iaprefix("2001:db8:abcd::", 56, 0, 0)]);
-        let lease = extract_lease(&msg).unwrap();
+        let lease = msg.iapd_lease().unwrap();
         assert_eq!(lease.prefix.net(), "2001:db8:abcd::/56".parse().unwrap());
         assert_eq!(lease.valid_lifetime.0, LifetimeSeconds::Finite(0));
     }
@@ -412,7 +435,7 @@ mod tests {
             iaprefix("2001:db8:bbbb::", 56, 7200, 3600),
         ]);
         assert_eq!(
-            extract_lease(&msg).unwrap().prefix.net(),
+            msg.iapd_lease().unwrap().prefix.net(),
             "2001:db8:bbbb::/56".parse().unwrap()
         );
     }
@@ -434,7 +457,7 @@ mod tests {
             },
         }));
 
-        let err = extract_lease(&msg).unwrap_err();
+        let err = msg.iapd_lease().unwrap_err();
         assert!(matches!(
             err,
             LeaseExtractError::Status {

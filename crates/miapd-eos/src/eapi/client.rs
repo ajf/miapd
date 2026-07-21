@@ -2,6 +2,7 @@
 //! typed structs serialized to the eAPI JSON-RPC request, responses
 //! parsed into typed results."
 
+use super::commands::EapiCommand;
 use super::transport::EapiTransport;
 use miapd_core::error::EosError;
 use serde::{Deserialize, Serialize};
@@ -29,7 +30,7 @@ impl EapiFormat {
 #[derive(Debug, Serialize)]
 struct RunCmdsParams<'a> {
     version: u8,
-    cmds: &'a [String],
+    cmds: &'a [EapiCommand],
     format: &'static str,
 }
 
@@ -73,7 +74,7 @@ impl<T: EapiTransport> EapiClient<T> {
     /// value is a `{"output": "<text>"}` object per eAPI convention).
     pub async fn run_cmds(
         &self,
-        cmds: &[String],
+        cmds: &[EapiCommand],
         format: EapiFormat,
     ) -> Result<Vec<serde_json::Value>, EosError> {
         let request = JsonRpcRequest {
@@ -104,7 +105,7 @@ impl<T: EapiTransport> EapiClient<T> {
     }
 
     /// Run `cmds` in `Text` format and return each command's raw output.
-    pub async fn run_cmds_text(&self, cmds: &[String]) -> Result<Vec<String>, EosError> {
+    pub async fn run_cmds_text(&self, cmds: &[EapiCommand]) -> Result<Vec<String>, EosError> {
         let results = self.run_cmds(cmds, EapiFormat::Text).await?;
         results
             .into_iter()
@@ -139,7 +140,9 @@ mod tests {
         );
         let client = EapiClient::new(mock);
         let outputs = client
-            .run_cmds_text(&["show running-config section interface Ethernet1".to_string()])
+            .run_cmds_text(&[EapiCommand::new(
+                "show running-config section interface Ethernet1",
+            )])
             .await
             .unwrap();
         assert_eq!(outputs.len(), 1);
@@ -157,7 +160,7 @@ mod tests {
         );
         let client = EapiClient::new(mock);
         let err = client
-            .run_cmds(&["bogus command".to_string()], EapiFormat::Json)
+            .run_cmds(&[EapiCommand::new("bogus command")], EapiFormat::Json)
             .await
             .unwrap_err();
         assert!(matches!(err, EosError::Eapi(msg) if msg.contains("invalid command")));
@@ -169,7 +172,7 @@ mod tests {
         mock.push_response(serde_json::json!({ "result": [{}] }).to_string());
         let client = EapiClient::new(mock);
         client
-            .run_cmds(&["enable".to_string()], EapiFormat::Json)
+            .run_cmds(&[EapiCommand::new("enable")], EapiFormat::Json)
             .await
             .unwrap();
 

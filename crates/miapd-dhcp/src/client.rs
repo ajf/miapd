@@ -3,7 +3,7 @@
 //! without I/O), driven by a thin async loop that owns the real
 //! transport and timers.
 
-use crate::message::{self, IaPdLease, MessageFactory};
+use crate::message::{Dhcp6MessageExt, IaPdLease, MessageFactory};
 use crate::retransmit::{RetransmitParams, RetransmitTimer};
 use crate::transport::Dhcp6Transport;
 use dhcproto::v6::{self, MessageType};
@@ -206,13 +206,13 @@ impl Dhcp6Client {
     }
 
     fn on_advertise(&self, msg: &v6::Message) -> StepOutcome {
-        let Some(server_duid) = message::server_duid(msg) else {
+        let Some(server_duid) = msg.server_duid() else {
             return StepOutcome::Ignored;
         };
-        let Some(advertised) = message::extract_iaprefix(msg) else {
+        let Some(advertised) = msg.advertised_iaprefix() else {
             return StepOutcome::Ignored;
         };
-        if message::extract_lease(msg).is_err() {
+        if msg.iapd_lease().is_err() {
             return StepOutcome::Ignored;
         }
         StepOutcome::Transition {
@@ -228,10 +228,10 @@ impl Dhcp6Client {
         let ClientState::Requesting { server_duid, .. } = &self.state else {
             return StepOutcome::Ignored;
         };
-        match message::extract_lease(msg) {
+        match msg.iapd_lease() {
             Ok(lease) => {
                 let bound = BoundLease {
-                    server_duid: message::server_duid(msg).unwrap_or_else(|| server_duid.clone()),
+                    server_duid: msg.server_duid().unwrap_or_else(|| server_duid.clone()),
                     prefix: lease.prefix,
                     t1: LeaseTimer::from_raw(lease.t1),
                     t2: LeaseTimer::from_raw(lease.t2),
@@ -254,7 +254,7 @@ impl Dhcp6Client {
     }
 
     fn on_renew_reply(&self, current: &BoundLease, msg: &v6::Message) -> StepOutcome {
-        match message::extract_lease(msg) {
+        match msg.iapd_lease() {
             Ok(IaPdLease {
                 prefix,
                 t1,
@@ -273,7 +273,8 @@ impl Dhcp6Client {
                 }
 
                 let bound = BoundLease {
-                    server_duid: message::server_duid(msg)
+                    server_duid: msg
+                        .server_duid()
                         .unwrap_or_else(|| current.server_duid.clone()),
                     prefix,
                     t1: LeaseTimer::from_raw(t1),

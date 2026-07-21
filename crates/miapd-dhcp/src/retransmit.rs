@@ -71,7 +71,7 @@ pub struct RetransmitTimer {
 
 impl RetransmitTimer {
     pub fn new(params: RetransmitParams) -> Self {
-        let rt = jittered(params.irt);
+        let rt = Self::jittered(params.irt);
         Self {
             params,
             rt,
@@ -107,19 +107,19 @@ impl RetransmitTimer {
 
         let doubled = self.rt.saturating_mul(2);
         let next = if self.params.mrt != Duration::ZERO && doubled > self.params.mrt {
-            jittered(self.params.mrt)
+            Self::jittered(self.params.mrt)
         } else {
-            jittered(doubled)
+            Self::jittered(doubled)
         };
         self.rt = next;
         Some(self.rt)
     }
-}
 
-/// RT +/- RAND*RT, where RAND is uniform in [-0.1, 0.1] (RFC 8415 §15).
-fn jittered(base: Duration) -> Duration {
-    let factor = rand::thread_rng().gen_range(-0.1..=0.1_f64);
-    Duration::from_secs_f64((base.as_secs_f64() * (1.0 + factor)).max(0.0))
+    /// RT +/- RAND*RT, where RAND is uniform in [-0.1, 0.1] (RFC 8415 §15).
+    fn jittered(base: Duration) -> Duration {
+        let factor = rand::thread_rng().gen_range(-0.1..=0.1_f64);
+        Duration::from_secs_f64((base.as_secs_f64() * (1.0 + factor)).max(0.0))
+    }
 }
 
 #[cfg(test)]

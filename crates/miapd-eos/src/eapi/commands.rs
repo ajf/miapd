@@ -4,6 +4,25 @@
 use miapd_core::types::{
     DownstreamInterface, DownstreamPrefix, LifetimeSeconds, PreferredLifetime, ValidLifetime,
 };
+use serde::Serialize;
+
+/// One EOS CLI command as sent in an eAPI `runCmds` request — its own
+/// type so command strings can't be confused with any other string
+/// flowing through the eAPI layer. Serializes as a bare JSON string
+/// (that's the wire format `runCmds` expects).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct EapiCommand(String);
+
+impl EapiCommand {
+    pub fn new(command: impl Into<String>) -> Self {
+        Self(command.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
 
 /// EOS's documented `ipv6 nd prefix` defaults (design brief §3), used
 /// when a line in `show running-config` doesn't specify lifetimes
@@ -11,77 +30,82 @@ use miapd_core::types::{
 const DEFAULT_VALID_LIFETIME_SECS: u32 = 2_592_000;
 const DEFAULT_PREFERRED_LIFETIME_SECS: u32 = 604_800;
 
-/// `enable` + `configure` + `interface <name>` + `ipv6 nd prefix <prefix>
-/// <valid> <preferred>`.
-pub fn set_nd_prefix_cmds(
-    interface: &DownstreamInterface,
-    prefix: DownstreamPrefix,
-    valid: ValidLifetime,
-    preferred: PreferredLifetime,
-) -> Vec<String> {
-    vec![
-        "enable".to_string(),
-        "configure".to_string(),
-        format!("interface {}", interface.name()),
-        format!(
-            "ipv6 nd prefix {} {} {}",
-            prefix.net(),
-            valid.0.as_raw(),
-            preferred.0.as_raw()
-        ),
-    ]
-}
+/// Builders and the readback parser for the `ipv6 nd prefix` CLI
+/// surface.
+pub struct NdPrefixCli;
 
-/// `enable` + `configure` + `interface <name>` + `no ipv6 nd prefix <prefix>`.
-pub fn remove_nd_prefix_cmds(
-    interface: &DownstreamInterface,
-    prefix: DownstreamPrefix,
-) -> Vec<String> {
-    vec![
-        "enable".to_string(),
-        "configure".to_string(),
-        format!("interface {}", interface.name()),
-        format!("no ipv6 nd prefix {}", prefix.net()),
-    ]
-}
+impl NdPrefixCli {
+    /// `enable` + `configure` + `interface <name>` + `ipv6 nd prefix
+    /// <prefix> <valid> <preferred>`.
+    pub fn set(
+        interface: &DownstreamInterface,
+        prefix: DownstreamPrefix,
+        valid: ValidLifetime,
+        preferred: PreferredLifetime,
+    ) -> Vec<EapiCommand> {
+        vec![
+            EapiCommand::new("enable"),
+            EapiCommand::new("configure"),
+            EapiCommand::new(format!("interface {}", interface.name())),
+            EapiCommand::new(format!(
+                "ipv6 nd prefix {} {} {}",
+                prefix.net(),
+                valid.0.as_raw(),
+                preferred.0.as_raw()
+            )),
+        ]
+    }
 
-/// The single command to read back `interface`'s current `ipv6 nd
-/// prefix` state — parse with [`parse_nd_prefixes`].
-pub fn show_interface_config_cmd(interface: &DownstreamInterface) -> String {
-    format!("show running-config section interface {}", interface.name())
-}
+    /// `enable` + `configure` + `interface <name>` + `no ipv6 nd prefix
+    /// <prefix>`.
+    pub fn remove(interface: &DownstreamInterface, prefix: DownstreamPrefix) -> Vec<EapiCommand> {
+        vec![
+            EapiCommand::new("enable"),
+            EapiCommand::new("configure"),
+            EapiCommand::new(format!("interface {}", interface.name())),
+            EapiCommand::new(format!("no ipv6 nd prefix {}", prefix.net())),
+        ]
+    }
 
-/// Parse `ipv6 nd prefix <prefix> [<valid> [<preferred>]] [flags...]`
-/// lines out of a `show running-config section interface <name>` text
-/// blob. Missing lifetimes fall back to EOS's documented defaults.
-pub fn parse_nd_prefixes(
-    config_text: &str,
-) -> Vec<(DownstreamPrefix, ValidLifetime, PreferredLifetime)> {
-    config_text
-        .lines()
-        .filter_map(|line| {
-            let rest = line.trim().strip_prefix("ipv6 nd prefix ")?;
-            let mut tokens = rest.split_whitespace();
+    /// The single command to read back `interface`'s current `ipv6 nd
+    /// prefix` state — parse with [`Self::parse`].
+    pub fn show(interface: &DownstreamInterface) -> EapiCommand {
+        EapiCommand::new(format!(
+            "show running-config section interface {}",
+            interface.name()
+        ))
+    }
 
-            let net: ipnet::Ipv6Net = tokens.next()?.parse().ok()?;
-            let prefix = DownstreamPrefix::new(net).ok()?;
+    /// Parse `ipv6 nd prefix <prefix> [<valid> [<preferred>]] [flags...]`
+    /// lines out of a `show running-config section interface <name>` text
+    /// blob. Missing lifetimes fall back to EOS's documented defaults.
+    pub fn parse(config_text: &str) -> Vec<(DownstreamPrefix, ValidLifetime, PreferredLifetime)> {
+        config_text
+            .lines()
+            .filter_map(|line| {
+                let rest = line.trim().strip_prefix("ipv6 nd prefix ")?;
+                let mut tokens = rest.split_whitespace();
 
-            let valid = tokens
-                .next()
-                .and_then(|t| t.parse::<u32>().ok())
-                .unwrap_or(DEFAULT_VALID_LIFETIME_SECS);
-            let preferred = tokens
-                .next()
-                .and_then(|t| t.parse::<u32>().ok())
-                .unwrap_or(DEFAULT_PREFERRED_LIFETIME_SECS);
+                let net: ipnet::Ipv6Net = tokens.next()?.parse().ok()?;
+                let prefix = DownstreamPrefix::new(net).ok()?;
 
-            Some((
-                prefix,
-                ValidLifetime(LifetimeSeconds::from_raw(valid)),
-                PreferredLifetime(LifetimeSeconds::from_raw(preferred)),
-            ))
-        })
-        .collect()
+                let valid = tokens
+                    .next()
+                    .and_then(|t| t.parse::<u32>().ok())
+                    .unwrap_or(DEFAULT_VALID_LIFETIME_SECS);
+                let preferred = tokens
+                    .next()
+                    .and_then(|t| t.parse::<u32>().ok())
+                    .unwrap_or(DEFAULT_PREFERRED_LIFETIME_SECS);
+
+                Some((
+                    prefix,
+                    ValidLifetime(LifetimeSeconds::from_raw(valid)),
+                    PreferredLifetime(LifetimeSeconds::from_raw(preferred)),
+                ))
+            })
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -93,45 +117,49 @@ mod tests {
         DownstreamInterface::new(InterfaceName::new(name).unwrap())
     }
 
+    fn as_strs(cmds: &[EapiCommand]) -> Vec<&str> {
+        cmds.iter().map(EapiCommand::as_str).collect()
+    }
+
     #[test]
-    fn set_nd_prefix_cmds_has_expected_shape() {
+    fn set_has_expected_shape() {
         let prefix = DownstreamPrefix::new("2001:db8:abcd::/64".parse().unwrap()).unwrap();
-        let cmds = set_nd_prefix_cmds(
+        let cmds = NdPrefixCli::set(
             &iface("Ethernet1"),
             prefix,
             ValidLifetime(LifetimeSeconds::Finite(3600)),
             PreferredLifetime(LifetimeSeconds::Finite(1800)),
         );
         assert_eq!(
-            cmds,
+            as_strs(&cmds),
             vec![
-                "enable".to_string(),
-                "configure".to_string(),
-                "interface Ethernet1".to_string(),
-                "ipv6 nd prefix 2001:db8:abcd::/64 3600 1800".to_string(),
+                "enable",
+                "configure",
+                "interface Ethernet1",
+                "ipv6 nd prefix 2001:db8:abcd::/64 3600 1800",
             ]
         );
     }
 
     #[test]
-    fn remove_nd_prefix_cmds_has_expected_shape() {
+    fn remove_has_expected_shape() {
         let prefix = DownstreamPrefix::new("2001:db8:abcd::/64".parse().unwrap()).unwrap();
-        let cmds = remove_nd_prefix_cmds(&iface("Ethernet1"), prefix);
+        let cmds = NdPrefixCli::remove(&iface("Ethernet1"), prefix);
         assert_eq!(
-            cmds,
+            as_strs(&cmds),
             vec![
-                "enable".to_string(),
-                "configure".to_string(),
-                "interface Ethernet1".to_string(),
-                "no ipv6 nd prefix 2001:db8:abcd::/64".to_string(),
+                "enable",
+                "configure",
+                "interface Ethernet1",
+                "no ipv6 nd prefix 2001:db8:abcd::/64",
             ]
         );
     }
 
     #[test]
-    fn parse_nd_prefixes_reads_explicit_lifetimes() {
+    fn parse_reads_explicit_lifetimes() {
         let text = "interface Ethernet1\n   ipv6 nd prefix 2001:db8:abcd::/64 3600 1800\n   ipv6 address 2001:db8:abcd::1/64\n";
-        let parsed = parse_nd_prefixes(text);
+        let parsed = NdPrefixCli::parse(text);
         assert_eq!(parsed.len(), 1);
         let (prefix, valid, preferred) = &parsed[0];
         assert_eq!(prefix.net(), "2001:db8:abcd::/64".parse().unwrap());
@@ -140,9 +168,9 @@ mod tests {
     }
 
     #[test]
-    fn parse_nd_prefixes_falls_back_to_eos_defaults() {
+    fn parse_falls_back_to_eos_defaults() {
         let text = "interface Ethernet1\n   ipv6 nd prefix 2001:db8:abcd::/64\n";
-        let parsed = parse_nd_prefixes(text);
+        let parsed = NdPrefixCli::parse(text);
         assert_eq!(
             parsed[0].1.0,
             LifetimeSeconds::Finite(DEFAULT_VALID_LIFETIME_SECS)
@@ -154,15 +182,14 @@ mod tests {
     }
 
     #[test]
-    fn parse_nd_prefixes_ignores_unrelated_lines() {
+    fn parse_ignores_unrelated_lines() {
         let text = "interface Ethernet1\n   ipv6 address 2001:db8:abcd::1/64\n   no autostate\n";
-        assert!(parse_nd_prefixes(text).is_empty());
+        assert!(NdPrefixCli::parse(text).is_empty());
     }
 
     #[test]
-    fn parse_nd_prefixes_handles_multiple_interfaces_worth_of_lines() {
+    fn parse_handles_multiple_interfaces_worth_of_lines() {
         let text = "interface Ethernet1\n   ipv6 nd prefix 2001:db8:abcd::/64 3600 1800\ninterface Ethernet2\n   ipv6 nd prefix 2001:db8:abcd:1::/64 7200 3600\n";
-        let parsed = parse_nd_prefixes(text);
-        assert_eq!(parsed.len(), 2);
+        assert_eq!(NdPrefixCli::parse(text).len(), 2);
     }
 }

@@ -32,12 +32,54 @@ impl Default for MaxDrainSeconds {
     }
 }
 
+/// The closed set of `daemon miapd` agent-option keys (design brief §12)
+/// — an enum rather than string literals, per §13's "closed sets are
+/// enums, never strings matched at runtime".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OptionKey {
+    UpstreamInterface,
+    PrefixHintLength,
+    Downstream,
+    MaxDrainSeconds,
+    RapidCommit,
+}
+
+impl OptionKey {
+    /// Every key, for the off-switch mode that mirrors them from
+    /// environment variables (see `build_eos_control` in `main.rs`).
+    #[cfg(not(feature = "sdk"))]
+    pub const ALL: [OptionKey; 5] = [
+        OptionKey::UpstreamInterface,
+        OptionKey::PrefixHintLength,
+        OptionKey::Downstream,
+        OptionKey::MaxDrainSeconds,
+        OptionKey::RapidCommit,
+    ];
+
+    /// The key exactly as it appears in `daemon miapd` running-config.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            OptionKey::UpstreamInterface => "upstream-interface",
+            OptionKey::PrefixHintLength => "prefix-hint-length",
+            OptionKey::Downstream => "downstream",
+            OptionKey::MaxDrainSeconds => "max-drain-seconds",
+            OptionKey::RapidCommit => "rapid-commit",
+        }
+    }
+}
+
+impl std::fmt::Display for OptionKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum DaemonConfigError {
-    #[error("missing required agent-option {0:?}")]
-    Missing(&'static str),
+    #[error("missing required agent-option {0}")]
+    Missing(OptionKey),
     #[error("invalid {0} agent-option {1:?}: {2}")]
-    Invalid(&'static str, String, String),
+    Invalid(OptionKey, String, String),
     #[error("invalid downstream configuration: {0}")]
     Downstream(#[from] DownstreamConfigError),
     #[error("reading agent-options: {0}")]
@@ -58,28 +100,39 @@ impl DaemonConfig {
     /// Load and validate configuration from `daemon <name>` agent-options.
     /// Design brief §12: "Validate all options on load and on change."
     pub async fn load(eos: &dyn EosControl) -> Result<Self, DaemonConfigError> {
-        let upstream_raw = Self::required(eos, "upstream-interface").await?;
+        let upstream_raw = Self::required(eos, OptionKey::UpstreamInterface).await?;
         let upstream_interface = InterfaceName::new(upstream_raw.clone())
             .map(UpstreamInterface::new)
             .map_err(|e| {
-                DaemonConfigError::Invalid("upstream-interface", upstream_raw, e.to_string())
+                DaemonConfigError::Invalid(
+                    OptionKey::UpstreamInterface,
+                    upstream_raw,
+                    e.to_string(),
+                )
             })?;
 
-        let hint_raw = Self::required(eos, "prefix-hint-length").await?;
+        let hint_raw = Self::required(eos, OptionKey::PrefixHintLength).await?;
         let hint: u8 = hint_raw.parse().map_err(|e: std::num::ParseIntError| {
-            DaemonConfigError::Invalid("prefix-hint-length", hint_raw.clone(), e.to_string())
+            DaemonConfigError::Invalid(OptionKey::PrefixHintLength, hint_raw.clone(), e.to_string())
         })?;
         let prefix_hint_len = PrefixHintLen::new(hint).map_err(|e| {
-            DaemonConfigError::Invalid("prefix-hint-length", hint_raw, e.to_string())
+            DaemonConfigError::Invalid(OptionKey::PrefixHintLength, hint_raw, e.to_string())
         })?;
 
-        let downstream_raw = Self::required(eos, "downstream").await?;
+        let downstream_raw = Self::required(eos, OptionKey::Downstream).await?;
         let downstreams = DownstreamConfig::parse_list(&downstream_raw)?;
 
-        let max_drain = match eos.agent_option("max-drain-seconds").await? {
+        let max_drain = match eos
+            .agent_option(OptionKey::MaxDrainSeconds.as_str())
+            .await?
+        {
             Some(raw) => {
                 let secs: u32 = raw.parse().map_err(|e: std::num::ParseIntError| {
-                    DaemonConfigError::Invalid("max-drain-seconds", raw.clone(), e.to_string())
+                    DaemonConfigError::Invalid(
+                        OptionKey::MaxDrainSeconds,
+                        raw.clone(),
+                        e.to_string(),
+                    )
                 })?;
                 MaxDrainSeconds::new(secs)
             }
@@ -87,7 +140,7 @@ impl DaemonConfig {
         };
 
         let rapid_commit = eos
-            .agent_option("rapid-commit")
+            .agent_option(OptionKey::RapidCommit.as_str())
             .await?
             .map(|raw| raw.eq_ignore_ascii_case("true"))
             .unwrap_or(false);
@@ -101,11 +154,8 @@ impl DaemonConfig {
         })
     }
 
-    async fn required(
-        eos: &dyn EosControl,
-        key: &'static str,
-    ) -> Result<String, DaemonConfigError> {
-        eos.agent_option(key)
+    async fn required(eos: &dyn EosControl, key: OptionKey) -> Result<String, DaemonConfigError> {
+        eos.agent_option(key.as_str())
             .await?
             .ok_or(DaemonConfigError::Missing(key))
     }
@@ -151,7 +201,7 @@ mod tests {
         let err = DaemonConfig::load(&mock).await.unwrap_err();
         assert!(matches!(
             err,
-            DaemonConfigError::Missing("upstream-interface")
+            DaemonConfigError::Missing(OptionKey::UpstreamInterface)
         ));
     }
 
@@ -162,7 +212,7 @@ mod tests {
         let err = DaemonConfig::load(&mock).await.unwrap_err();
         assert!(matches!(
             err,
-            DaemonConfigError::Invalid("prefix-hint-length", ..)
+            DaemonConfigError::Invalid(OptionKey::PrefixHintLength, ..)
         ));
     }
 

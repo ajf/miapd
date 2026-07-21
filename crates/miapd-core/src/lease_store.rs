@@ -60,14 +60,6 @@ CREATE TABLE IF NOT EXISTS migration (
 );
 ";
 
-fn to_unix(t: SystemTime) -> i64 {
-    t.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64
-}
-
-fn from_unix(secs: i64) -> SystemTime {
-    UNIX_EPOCH + Duration::from_secs(secs.max(0) as u64)
-}
-
 impl SqliteLeaseStore {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
         let conn = Connection::open(path)?;
@@ -84,6 +76,14 @@ impl SqliteLeaseStore {
         Ok(Self {
             conn: Mutex::new(conn),
         })
+    }
+
+    fn to_unix(t: SystemTime) -> i64 {
+        t.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64
+    }
+
+    fn from_unix(secs: i64) -> SystemTime {
+        UNIX_EPOCH + Duration::from_secs(secs.max(0) as u64)
     }
 }
 
@@ -153,7 +153,7 @@ impl LeaseStore for SqliteLeaseStore {
                     t2: LeaseTimer::from_raw(t2),
                     preferred_lifetime: PreferredLifetime(LifetimeSeconds::from_raw(preferred)),
                     valid_lifetime: ValidLifetime(LifetimeSeconds::from_raw(valid)),
-                    acquired_at: from_unix(acquired_at),
+                    acquired_at: Self::from_unix(acquired_at),
                 }))
             },
         )
@@ -186,7 +186,7 @@ impl LeaseStore for SqliteLeaseStore {
                 lease.t2.as_raw(),
                 lease.preferred_lifetime.0.as_raw(),
                 lease.valid_lifetime.0.as_raw(),
-                to_unix(lease.acquired_at),
+                Self::to_unix(lease.acquired_at),
             ),
         )?;
         Ok(())
@@ -222,7 +222,7 @@ impl LeaseStore for SqliteLeaseStore {
             Ok(InFlightMigration {
                 interface,
                 old_prefix,
-                deprecate_deadline: from_unix(deadline),
+                deprecate_deadline: Self::from_unix(deadline),
             })
         })
         .collect()
@@ -238,7 +238,7 @@ impl LeaseStore for SqliteLeaseStore {
             (
                 migration.interface.name().as_str(),
                 migration.old_prefix.net().to_string(),
-                to_unix(migration.deprecate_deadline),
+                Self::to_unix(migration.deprecate_deadline),
             ),
         )?;
         Ok(())

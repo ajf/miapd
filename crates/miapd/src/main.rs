@@ -29,16 +29,10 @@ fn build_eos_control() -> Arc<dyn EosControl> {
 #[cfg(not(feature = "sdk"))]
 fn build_eos_control() -> Arc<dyn EosControl> {
     let mock = miapd_core::eos_control::MockEosControl::new();
-    for key in [
-        "upstream-interface",
-        "prefix-hint-length",
-        "downstream",
-        "max-drain-seconds",
-        "rapid-commit",
-    ] {
-        let env_key = format!("MIAPD_{}", key.to_uppercase().replace('-', "_"));
+    for key in crate::config::OptionKey::ALL {
+        let env_key = format!("MIAPD_{}", key.as_str().to_uppercase().replace('-', "_"));
         if let Ok(value) = std::env::var(&env_key) {
-            mock.set_agent_option(key, value);
+            mock.set_agent_option(key.as_str(), value);
         }
     }
     Arc::new(mock)
@@ -66,7 +60,7 @@ async fn load_or_generate_duid(
     }
     let mac = mac::read_mac_address(&upstream.name().kernel_name())
         .with_context(|| format!("reading MAC address for upstream interface {upstream}"))?;
-    let duid = miapd_dhcp::duid::generate_llt(mac, SystemTime::now());
+    let duid = Duid::llt(mac, SystemTime::now());
     store.save_duid(&duid)?;
     Ok(duid)
 }

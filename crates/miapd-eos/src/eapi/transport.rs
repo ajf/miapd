@@ -43,6 +43,41 @@ impl UnixSocketTransport {
             path: path.as_ref().to_path_buf(),
         }
     }
+
+    fn parse_http_response(raw: &[u8]) -> Result<Vec<u8>, EosError> {
+        let separator = b"\r\n\r\n";
+        let split_at = raw
+            .windows(separator.len())
+            .position(|w| w == separator)
+            .ok_or_else(|| {
+                EosError::Eapi("malformed HTTP response: no header/body separator".to_string())
+            })?;
+
+        let (headers, body) = raw.split_at(split_at);
+        let body = &body[separator.len()..];
+
+        let status_line = headers
+            .split(|&b| b == b'\n')
+            .next()
+            .ok_or_else(|| EosError::Eapi("malformed HTTP response: no status line".to_string()))?;
+        let status_line = String::from_utf8_lossy(status_line);
+        let status_code: u16 = status_line
+            .split_whitespace()
+            .nth(1)
+            .and_then(|s| s.parse().ok())
+            .ok_or_else(|| {
+                EosError::Eapi(format!("malformed HTTP status line: {status_line:?}"))
+            })?;
+
+        if !(200..300).contains(&status_code) {
+            return Err(EosError::Eapi(format!(
+                "eAPI returned HTTP {status_code}: {}",
+                String::from_utf8_lossy(body)
+            )));
+        }
+
+        Ok(body.to_vec())
+    }
 }
 
 #[async_trait]
@@ -79,41 +114,8 @@ impl EapiTransport for UnixSocketTransport {
             .await
             .map_err(|e| EosError::Eapi(format!("reading response: {e}")))?;
 
-        parse_http_response(&raw)
+        Self::parse_http_response(&raw)
     }
-}
-
-fn parse_http_response(raw: &[u8]) -> Result<Vec<u8>, EosError> {
-    let separator = b"\r\n\r\n";
-    let split_at = raw
-        .windows(separator.len())
-        .position(|w| w == separator)
-        .ok_or_else(|| {
-            EosError::Eapi("malformed HTTP response: no header/body separator".to_string())
-        })?;
-
-    let (headers, body) = raw.split_at(split_at);
-    let body = &body[separator.len()..];
-
-    let status_line = headers
-        .split(|&b| b == b'\n')
-        .next()
-        .ok_or_else(|| EosError::Eapi("malformed HTTP response: no status line".to_string()))?;
-    let status_line = String::from_utf8_lossy(status_line);
-    let status_code: u16 = status_line
-        .split_whitespace()
-        .nth(1)
-        .and_then(|s| s.parse().ok())
-        .ok_or_else(|| EosError::Eapi(format!("malformed HTTP status line: {status_line:?}")))?;
-
-    if !(200..300).contains(&status_code) {
-        return Err(EosError::Eapi(format!(
-            "eAPI returned HTTP {status_code}: {}",
-            String::from_utf8_lossy(body)
-        )));
-    }
-
-    Ok(body.to_vec())
 }
 
 /// Hardware-free transport for JSON-RPC layer tests: returns a canned

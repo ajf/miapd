@@ -219,7 +219,7 @@ impl SdkBackend {
         let raw = self.call(move |agent| agent.ip_addrs(&intf)).await?;
         tracing::debug!(%interface, ?raw, "ip_addrs: returned");
         raw.into_iter()
-            .map(|entry| parse_addr_mask(&entry))
+            .map(|entry| Self::parse_addr_mask(&entry))
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| EosError::Sdk(format!("parsing ip_addrs({interface}) entry: {e}")))
     }
@@ -289,18 +289,18 @@ impl SdkBackend {
         tracing::debug!(key, %value, "agent_option read");
         Ok(if value.is_empty() { None } else { Some(value) })
     }
-}
 
-/// Parse the shim's `"<addr>/<prefix_len>"` format (see
-/// `Agent::ip_addrs` in `cpp/shim.cc`).
-fn parse_addr_mask(entry: &str) -> Result<(Ipv6Addr, PrefixLen), String> {
-    let (addr, len) = entry
-        .split_once('/')
-        .ok_or_else(|| format!("expected \"<addr>/<len>\", got {entry:?}"))?;
-    let addr: Ipv6Addr = addr.parse().map_err(|e| format!("{addr:?}: {e}"))?;
-    let len: u8 = len.parse().map_err(|e| format!("{len:?}: {e}"))?;
-    let len = PrefixLen::new(len).map_err(|e| e.to_string())?;
-    Ok((addr, len))
+    /// Parse the shim's `"<addr>/<prefix_len>"` format (see
+    /// `Agent::ip_addrs` in `cpp/shim.cc`).
+    fn parse_addr_mask(entry: &str) -> Result<(Ipv6Addr, PrefixLen), String> {
+        let (addr, len) = entry
+            .split_once('/')
+            .ok_or_else(|| format!("expected \"<addr>/<len>\", got {entry:?}"))?;
+        let addr: Ipv6Addr = addr.parse().map_err(|e| format!("{addr:?}: {e}"))?;
+        let len: u8 = len.parse().map_err(|e| format!("{len:?}: {e}"))?;
+        let len = PrefixLen::new(len).map_err(|e| e.to_string())?;
+        Ok((addr, len))
+    }
 }
 
 #[cfg(test)]
@@ -309,14 +309,14 @@ mod tests {
 
     #[test]
     fn parse_addr_mask_reads_address_and_length() {
-        let (addr, len) = parse_addr_mask("2001:db8:abcd::1/64").unwrap();
+        let (addr, len) = SdkBackend::parse_addr_mask("2001:db8:abcd::1/64").unwrap();
         assert_eq!(addr, "2001:db8:abcd::1".parse::<Ipv6Addr>().unwrap());
         assert_eq!(len.get(), 64);
     }
 
     #[test]
     fn parse_addr_mask_rejects_malformed_entries() {
-        assert!(parse_addr_mask("not-an-address").is_err());
-        assert!(parse_addr_mask("2001:db8::1/not-a-number").is_err());
+        assert!(SdkBackend::parse_addr_mask("not-an-address").is_err());
+        assert!(SdkBackend::parse_addr_mask("2001:db8::1/not-a-number").is_err());
     }
 }

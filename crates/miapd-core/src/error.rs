@@ -38,6 +38,8 @@ pub enum TypeError {
     EmptyInterfaceName,
     #[error("downstream prefix {0} is not a /64")]
     NotASlash64(ipnet::Ipv6Net),
+    #[error("malformed MAC address {0:?} (expected aa:bb:cc:dd:ee:ff)")]
+    MalformedMacAddress(String),
 }
 
 /// Errors from the [`crate::lease_store::LeaseStore`] trait.
@@ -56,6 +58,6 @@ pub enum EosError {
     Sdk(String),
     #[error("eAPI error: {0}")]
     Eapi(String),
-    #[error("interface {0:?} is not configured for miapd")]
-    UnconfiguredInterface(String),
+    #[error("interface {0} is not configured for miapd")]
+    UnconfiguredInterface(crate::types::InterfaceName),
 }

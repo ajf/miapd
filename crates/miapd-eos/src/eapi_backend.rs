@@ -2,7 +2,7 @@
 //! config + reconciliation reads. Composed with an address/status backend
 //! (see `sdk_backend`) into the full trait in `eos_control_impl`.
 
-use crate::eapi::{EapiClient, EapiFormat, EapiTransport, commands};
+use crate::eapi::{EapiClient, EapiFormat, EapiTransport, NdPrefixCli};
 use miapd_core::error::EosError;
 use miapd_core::types::{DownstreamInterface, DownstreamPrefix, PreferredLifetime, ValidLifetime};
 
@@ -24,7 +24,7 @@ impl<T: EapiTransport> EapiBackend<T> {
         valid: ValidLifetime,
         preferred: PreferredLifetime,
     ) -> Result<(), EosError> {
-        let cmds = commands::set_nd_prefix_cmds(interface, prefix, valid, preferred);
+        let cmds = NdPrefixCli::set(interface, prefix, valid, preferred);
         self.client.run_cmds(&cmds, EapiFormat::Json).await?;
         Ok(())
     }
@@ -34,7 +34,7 @@ impl<T: EapiTransport> EapiBackend<T> {
         interface: &DownstreamInterface,
         prefix: DownstreamPrefix,
     ) -> Result<(), EosError> {
-        let cmds = commands::remove_nd_prefix_cmds(interface, prefix);
+        let cmds = NdPrefixCli::remove(interface, prefix);
         self.client.run_cmds(&cmds, EapiFormat::Json).await?;
         Ok(())
     }
@@ -43,12 +43,12 @@ impl<T: EapiTransport> EapiBackend<T> {
         &self,
         interface: &DownstreamInterface,
     ) -> Result<Vec<(DownstreamPrefix, ValidLifetime, PreferredLifetime)>, EosError> {
-        let cmd = commands::show_interface_config_cmd(interface);
+        let cmd = NdPrefixCli::show(interface);
         let outputs = self.client.run_cmds_text(&[cmd]).await?;
         let text = outputs
             .first()
             .ok_or_else(|| EosError::Eapi("show running-config returned no output".to_string()))?;
-        Ok(commands::parse_nd_prefixes(text))
+        Ok(NdPrefixCli::parse(text))
     }
 }
 

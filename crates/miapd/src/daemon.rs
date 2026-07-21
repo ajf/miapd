@@ -23,12 +23,9 @@ use tokio::sync::mpsc;
 
 /// A single IA_PD per the design brief's current scope (§18: "current
 /// scope is one upstream, one IA_PD").
-const IAID: u32 = 1;
+const IAID: Iaid = Iaid::new(1);
 
-const DOWNSTREAM_PREFIX_LEN: PrefixLen = match PrefixLen::new(64) {
-    Ok(len) => len,
-    Err(_) => unreachable!(),
-};
+const DOWNSTREAM_PREFIX_LEN: PrefixLen = PrefixLen::SLASH64;
 
 #[derive(Debug, Error)]
 pub enum DaemonError {
@@ -135,7 +132,7 @@ impl<E: EosControl + ?Sized, S: LeaseStore + ?Sized> Daemon<E, S> {
     fn lease_from_snapshot(&self, snapshot: &LeaseSnapshot) -> Lease {
         Lease {
             server_duid: snapshot.server_duid.clone(),
-            iaid: Iaid::new(IAID),
+            iaid: IAID,
             delegated_prefix: snapshot.prefix,
             t1: snapshot.t1,
             t2: snapshot.t2,
@@ -255,10 +252,10 @@ impl<E: EosControl + ?Sized, S: LeaseStore + ?Sized> Daemon<E, S> {
         &self,
         interface: &DownstreamInterface,
         prefix: DownstreamPrefix,
-        address: Ipv6Addr,
+        address: Option<Ipv6Addr>,
     ) -> Result<(), DaemonError> {
         self.eos.remove_nd_prefix(interface, prefix).await?;
-        if address != Ipv6Addr::UNSPECIFIED {
+        if let Some(address) = address {
             self.eos
                 .remove_address(interface, address, DOWNSTREAM_PREFIX_LEN)
                 .await?;
@@ -280,7 +277,7 @@ impl<E: EosControl + ?Sized, S: LeaseStore + ?Sized> Daemon<E, S> {
             lease.preferred_lifetime,
         )?;
         for plan in &plans {
-            self.withdraw(&plan.interface, plan.prefix, plan.switch_address)
+            self.withdraw(&plan.interface, plan.prefix, Some(plan.switch_address))
                 .await?;
         }
         self.store.clear_lease()?;

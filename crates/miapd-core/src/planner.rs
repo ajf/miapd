@@ -37,10 +37,12 @@ pub struct ReconcileDiff {
     /// Interfaces missing their desired address/nd-prefix entirely, or
     /// whose lifetimes are out of date: (re)apply these.
     pub to_apply: Vec<DownstreamPlan>,
-    /// (interface, prefix, address) triples present on a configured
+    /// (interface, prefix, address) entries present on a configured
     /// interface but not in the desired set for the current delegation —
-    /// stale entries from a prior run or delegation.
-    pub to_remove: Vec<(DownstreamInterface, DownstreamPrefix, Ipv6Addr)>,
+    /// stale entries from a prior run or delegation. `None` for the
+    /// address means only the nd-prefix entry needs removing (no address
+    /// on the interface fell inside that stale /64).
+    pub to_remove: Vec<(DownstreamInterface, DownstreamPrefix, Option<Ipv6Addr>)>,
 }
 
 pub struct PrefixPlanner;
@@ -85,9 +87,7 @@ impl PrefixPlanner {
     /// Staleness is keyed off `ipv6 nd prefix` entries, since that's the
     /// state that actually drives RA and must never advertise a withdrawn
     /// delegation. A stale entry's paired address (if any address on the
-    /// interface falls inside that /64) is removed alongside it; if no
-    /// such address exists, [`Ipv6Addr::UNSPECIFIED`] marks "nothing to
-    /// remove but the nd-prefix entry itself".
+    /// interface falls inside that /64) is removed alongside it.
     pub fn reconcile(desired: &[DownstreamPlan], actual: &[ActualInterfaceState]) -> ReconcileDiff {
         let mut diff = ReconcileDiff::default();
 
@@ -120,8 +120,7 @@ impl PrefixPlanner {
                     .addresses
                     .iter()
                     .find(|(addr, _)| prefix.net().contains(addr))
-                    .map(|(addr, _)| *addr)
-                    .unwrap_or(Ipv6Addr::UNSPECIFIED);
+                    .map(|(addr, _)| *addr);
                 diff.to_remove
                     .push((actual_iface.interface.clone(), *prefix, address));
             }
@@ -223,7 +222,25 @@ mod tests {
         let diff = PrefixPlanner::reconcile(&[], &[actual]);
         assert_eq!(
             diff.to_remove,
-            vec![(iface("Ethernet1"), stale_prefix, stale_addr)]
+            vec![(iface("Ethernet1"), stale_prefix, Some(stale_addr))]
+        );
+    }
+
+    #[test]
+    fn reconcile_flags_stale_prefix_without_address_for_removal() {
+        // A stale nd-prefix with no address inside its /64 still needs
+        // withdrawing — with nothing to remove address-wise.
+        let stale_prefix = DownstreamPrefix::new("2001:db8:abcd:9::/64".parse().unwrap()).unwrap();
+        let actual = ActualInterfaceState {
+            interface: iface("Ethernet1"),
+            addresses: vec![],
+            nd_prefixes: vec![(stale_prefix, valid(3600), preferred(1800))],
+        };
+
+        let diff = PrefixPlanner::reconcile(&[], &[actual]);
+        assert_eq!(
+            diff.to_remove,
+            vec![(iface("Ethernet1"), stale_prefix, None)]
         );
     }
 
