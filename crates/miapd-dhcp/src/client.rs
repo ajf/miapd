@@ -650,6 +650,57 @@ mod tests {
     }
 
     #[test]
+    fn renew_reply_with_zeroed_old_and_live_new_prefix_emits_changed_not_lost() {
+        // RFC 8415 §18.2.10.1: a migrating server may return the old
+        // prefix with zero lifetimes alongside the new delegation in one
+        // Reply. That must take the graceful Changed path, not Lost.
+        let mut client = Dhcp6Client::new(factory());
+        client.state = ClientState::Renewing(bound_lease());
+
+        let mut reply = v6::Message::new(MessageType::Reply);
+        reply
+            .opts_mut()
+            .insert(v6::DhcpOption::ServerId(vec![9, 9, 9]));
+        let mut ia_opts = v6::DhcpOptions::new();
+        // Old prefix, withdrawn (zero lifetimes), listed first.
+        ia_opts.insert(v6::DhcpOption::IAPrefix(v6::IAPrefix {
+            preferred_lifetime: 0,
+            valid_lifetime: 0,
+            prefix_len: 56,
+            prefix_ip: "2001:db8:abcd::".parse().unwrap(),
+            opts: v6::DhcpOptions::new(),
+        }));
+        // New delegation, live.
+        ia_opts.insert(v6::DhcpOption::IAPrefix(v6::IAPrefix {
+            preferred_lifetime: 1800,
+            valid_lifetime: 3600,
+            prefix_len: 56,
+            prefix_ip: "2001:db8:beef::".parse().unwrap(),
+            opts: v6::DhcpOptions::new(),
+        }));
+        reply.opts_mut().insert(v6::DhcpOption::IAPD(v6::IAPD {
+            id: 1,
+            t1: 900,
+            t2: 1440,
+            opts: ia_opts,
+        }));
+
+        match client.on_message(&reply) {
+            StepOutcome::Transition { next, event } => {
+                assert!(matches!(next, ClientState::Bound(_)));
+                match event {
+                    Some(LeaseEvent::Changed { old, new }) => {
+                        assert_eq!(old.net(), "2001:db8:abcd::/56".parse().unwrap());
+                        assert_eq!(new.prefix.net(), "2001:db8:beef::/56".parse().unwrap());
+                    }
+                    other => panic!("expected Changed, got {other:?}"),
+                }
+            }
+            StepOutcome::Ignored => panic!("expected transition"),
+        }
+    }
+
+    #[test]
     fn zero_valid_lifetime_is_treated_as_lost() {
         let mut client = Dhcp6Client::new(factory());
         client.state = ClientState::Rebinding(bound_lease());

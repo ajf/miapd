@@ -189,7 +189,7 @@ pub fn extract_lease(msg: &v6::Message) -> Result<IaPdLease, LeaseExtractError> 
         }
     }
 
-    let Some(DhcpOption::IAPrefix(prefix)) = iapd.opts.get(v6::OptionCode::IAPrefix) else {
+    let Some(prefix) = best_iaprefix(iapd) else {
         return Err(LeaseExtractError::NoIaPrefix);
     };
 
@@ -206,14 +206,43 @@ pub fn extract_lease(msg: &v6::Message) -> Result<IaPdLease, LeaseExtractError> 
     })
 }
 
+/// Choose which `IAPrefix` to act on from an IA_PD that may carry
+/// several. RFC 8415 §18.2.10.1: a server migrating a client to a new
+/// delegation can return the old prefix with zero lifetimes *alongside*
+/// the new one in a single Reply — following the old first-listed prefix
+/// blindly would misread that as a withdrawal. Prefer the live prefix
+/// with the longest valid lifetime; only when every prefix is
+/// zero-lifetime (a pure withdrawal) return one of those, so callers see
+/// `valid == 0` and treat the lease as gone. (Current scope is a single
+/// delegation — §18 — so if a server delegates several live prefixes we
+/// keep the longest-lived one.)
+fn best_iaprefix(iapd: &v6::IAPD) -> Option<&IAPrefix> {
+    let prefixes: Vec<&IAPrefix> = iapd
+        .opts
+        .get_all(v6::OptionCode::IAPrefix)
+        .into_iter()
+        .flatten()
+        .filter_map(|opt| match opt {
+            DhcpOption::IAPrefix(p) => Some(p),
+            _ => None,
+        })
+        .collect();
+    prefixes
+        .iter()
+        .copied()
+        .filter(|p| p.valid_lifetime != 0)
+        // Raw ordering is correct here: 0xffff_ffff (infinite) compares
+        // greater than every finite lifetime.
+        .max_by_key(|p| p.valid_lifetime)
+        .or_else(|| prefixes.first().copied())
+}
+
 /// The raw `IAPrefix` from a message's IA_PD, for building the follow-up
-/// Request from an Advertise.
+/// Request from an Advertise — same live-prefix preference as
+/// [`extract_lease`].
 pub fn extract_iaprefix(msg: &v6::Message) -> Option<IAPrefix> {
     match msg.opts().get(v6::OptionCode::IAPD) {
-        Some(DhcpOption::IAPD(iapd)) => match iapd.opts.get(v6::OptionCode::IAPrefix) {
-            Some(DhcpOption::IAPrefix(p)) => Some(p.clone()),
-            _ => None,
-        },
+        Some(DhcpOption::IAPD(iapd)) => best_iaprefix(iapd).cloned(),
         _ => None,
     }
 }
@@ -315,6 +344,77 @@ mod tests {
         assert_eq!(lease.prefix.net(), "2001:db8:abcd::/56".parse().unwrap());
         assert_eq!(lease.t1, 900);
         assert_eq!(lease.t2, 1440);
+    }
+
+    fn iaprefix(prefix: &str, prefix_len: u8, valid: u32, preferred: u32) -> IAPrefix {
+        IAPrefix {
+            preferred_lifetime: preferred,
+            valid_lifetime: valid,
+            prefix_len,
+            prefix_ip: prefix.parse().unwrap(),
+            opts: v6::DhcpOptions::new(),
+        }
+    }
+
+    fn reply_with_prefixes(prefixes: Vec<IAPrefix>) -> v6::Message {
+        let mut msg = v6::Message::new(MessageType::Reply);
+        let mut ia_opts = v6::DhcpOptions::new();
+        for p in prefixes {
+            ia_opts.insert(DhcpOption::IAPrefix(p));
+        }
+        msg.opts_mut().insert(DhcpOption::IAPD(v6::IAPD {
+            id: 1,
+            t1: 900,
+            t2: 1440,
+            opts: ia_opts,
+        }));
+        msg
+    }
+
+    #[test]
+    fn extract_lease_prefers_live_prefix_over_zero_lifetime_one() {
+        // RFC 8415 §18.2.10.1 migration shape: the server returns the old
+        // prefix with zero lifetimes alongside the new delegation, old
+        // one listed first.
+        let msg = reply_with_prefixes(vec![
+            iaprefix("2001:db8:abcd::", 56, 0, 0),
+            iaprefix("2001:db8:beef::", 56, 3600, 1800),
+        ]);
+        let lease = extract_lease(&msg).unwrap();
+        assert_eq!(lease.prefix.net(), "2001:db8:beef::/56".parse().unwrap());
+        assert_eq!(lease.valid_lifetime.0, LifetimeSeconds::Finite(3600));
+
+        // Order must not matter.
+        let msg = reply_with_prefixes(vec![
+            iaprefix("2001:db8:beef::", 56, 3600, 1800),
+            iaprefix("2001:db8:abcd::", 56, 0, 0),
+        ]);
+        assert_eq!(
+            extract_lease(&msg).unwrap().prefix.net(),
+            "2001:db8:beef::/56".parse().unwrap()
+        );
+    }
+
+    #[test]
+    fn extract_lease_all_zero_lifetimes_reads_as_withdrawal() {
+        // A pure withdrawal (every prefix zero-lifetime) must still come
+        // through with valid == 0 so the client takes the Lost path.
+        let msg = reply_with_prefixes(vec![iaprefix("2001:db8:abcd::", 56, 0, 0)]);
+        let lease = extract_lease(&msg).unwrap();
+        assert_eq!(lease.prefix.net(), "2001:db8:abcd::/56".parse().unwrap());
+        assert_eq!(lease.valid_lifetime.0, LifetimeSeconds::Finite(0));
+    }
+
+    #[test]
+    fn extract_lease_picks_longest_lived_among_multiple_live_prefixes() {
+        let msg = reply_with_prefixes(vec![
+            iaprefix("2001:db8:aaaa::", 56, 600, 300),
+            iaprefix("2001:db8:bbbb::", 56, 7200, 3600),
+        ]);
+        assert_eq!(
+            extract_lease(&msg).unwrap().prefix.net(),
+            "2001:db8:bbbb::/56".parse().unwrap()
+        );
     }
 
     #[test]
