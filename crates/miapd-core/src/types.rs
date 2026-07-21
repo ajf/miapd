@@ -25,6 +25,35 @@ impl InterfaceName {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// The Linux kernel netdev name for this EOS interface — what
+    /// `SO_BINDTODEVICE`, `if_nametoindex`, and `/sys/class/net` expect
+    /// on-switch. EOS CLI names and kernel names differ; the mapping
+    /// below was read off a real switch's `/sys/class/net` (EOS 4.33.0F):
+    /// `Ethernet1` → `et1`, `Ethernet49/1` → `et49_1`, `Vlan100` →
+    /// `vlan100`, `Loopback994` → `lo994`, `Port-Channel999` → `po999`,
+    /// `Management1` → `ma1`. A name matching no known prefix passes
+    /// through unchanged, so an operator can also configure a raw kernel
+    /// name directly.
+    pub fn kernel_name(&self) -> String {
+        const PREFIXES: [(&str, &str); 5] = [
+            ("ethernet", "et"),
+            ("management", "ma"),
+            ("port-channel", "po"),
+            ("loopback", "lo"),
+            ("vlan", "vlan"),
+        ];
+        let lower = self.0.to_ascii_lowercase();
+        let mapped = PREFIXES
+            .iter()
+            .find_map(|(eos, kernel)| {
+                lower
+                    .strip_prefix(eos)
+                    .map(|rest| format!("{kernel}{rest}"))
+            })
+            .unwrap_or(lower);
+        mapped.replace('/', "_")
+    }
 }
 
 impl fmt::Display for InterfaceName {
@@ -324,6 +353,45 @@ mod tests {
 
     fn net(s: &str) -> Ipv6Net {
         s.parse().unwrap()
+    }
+
+    #[test]
+    fn kernel_name_maps_eos_names_to_netdev_names() {
+        // Every expectation here was read off a real EOS 4.33.0F switch's
+        // /sys/class/net.
+        for (eos, kernel) in [
+            ("Ethernet1", "et1"),
+            ("Ethernet49/1", "et49_1"),
+            ("Vlan100", "vlan100"),
+            ("Vlan3999", "vlan3999"),
+            ("Loopback994", "lo994"),
+            ("Port-Channel999", "po999"),
+            ("Management1", "ma1"),
+        ] {
+            assert_eq!(
+                InterfaceName::new(eos).unwrap().kernel_name(),
+                kernel,
+                "for {eos}"
+            );
+        }
+    }
+
+    #[test]
+    fn kernel_name_accepts_short_forms_and_raw_kernel_names() {
+        // EOS short forms lowercase straight into the kernel convention,
+        // and an already-kernel-style name passes through unchanged.
+        for (input, kernel) in [
+            ("Et49/1", "et49_1"),
+            ("Po999", "po999"),
+            ("et1", "et1"),
+            ("vlan100", "vlan100"),
+        ] {
+            assert_eq!(
+                InterfaceName::new(input).unwrap().kernel_name(),
+                kernel,
+                "for {input}"
+            );
+        }
     }
 
     #[test]

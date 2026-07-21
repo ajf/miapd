@@ -45,8 +45,15 @@ fn build_eos_control() -> Arc<dyn EosControl> {
 }
 
 fn open_lease_store() -> anyhow::Result<SqliteLeaseStore> {
+    // /mnt/flash is the switch's persistent, writable storage (and where
+    // operators expect on-box state to live); /var on EOS is tmpfs-backed
+    // and lost on reboot, which would defeat §11's restart-survival goal.
     let path =
-        std::env::var("MIAPD_DB_PATH").unwrap_or_else(|_| "/var/lib/miapd/miapd.db".to_string());
+        std::env::var("MIAPD_DB_PATH").unwrap_or_else(|_| "/mnt/flash/miapd/miapd.db".to_string());
+    if let Some(parent) = std::path::Path::new(&path).parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("creating lease store directory {parent:?}"))?;
+    }
     SqliteLeaseStore::open(&path).with_context(|| format!("opening lease store at {path:?}"))
 }
 
@@ -57,7 +64,7 @@ async fn load_or_generate_duid(
     if let Some(duid) = store.load_duid()? {
         return Ok(duid);
     }
-    let mac = mac::read_mac_address(upstream.name().as_str())
+    let mac = mac::read_mac_address(&upstream.name().kernel_name())
         .with_context(|| format!("reading MAC address for upstream interface {upstream}"))?;
     let duid = miapd_dhcp::duid::generate_llt(mac, SystemTime::now());
     store.save_duid(&duid)?;

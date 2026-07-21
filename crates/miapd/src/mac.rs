@@ -16,9 +16,11 @@ pub enum MacAddressError {
     Malformed(String),
 }
 
-pub fn read_mac_address(interface_name: &str) -> Result<[u8; 6], MacAddressError> {
+/// `kernel_name` must be the Linux netdev name (`et49_1`, `vlan100`, ...)
+/// — see `InterfaceName::kernel_name` — not the EOS CLI name.
+pub fn read_mac_address(kernel_name: &str) -> Result<[u8; 6], MacAddressError> {
     let path = Path::new("/sys/class/net")
-        .join(interface_name)
+        .join(kernel_name)
         .join("address");
     let text = std::fs::read_to_string(&path).map_err(|source| MacAddressError::Io {
         path: path.display().to_string(),

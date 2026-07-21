@@ -36,8 +36,11 @@ pub struct UdpTransport {
 
 impl UdpTransport {
     pub fn bind(interface: &UpstreamInterface) -> io::Result<Self> {
-        let name = interface.name().as_str();
-        let scope_id = interface_index(name)?;
+        // The kernel knows EOS interfaces by their netdev names (`et49_1`,
+        // `vlan100`, ...), not their CLI names — see
+        // `InterfaceName::kernel_name`.
+        let name = interface.name().kernel_name();
+        let scope_id = interface_index(&name)?;
 
         let socket = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP))?;
         socket.set_reuse_address(true)?;
