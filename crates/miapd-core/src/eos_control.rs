@@ -62,6 +62,12 @@ pub trait EosControl: Send + Sync {
     /// `status_set`.
     async fn status_set(&self, key: &str, value: &str) -> Result<(), EosError>;
 
+    /// Delete a previously published status field. Published values
+    /// otherwise persist in Sysdb — even across daemon deregistration
+    /// (confirmed on hardware) — so stale keys must be removed
+    /// explicitly.
+    async fn status_del(&self, key: &str) -> Result<(), EosError>;
+
     /// Read a `daemon` agent-option by name.
     async fn agent_option(&self, key: &str) -> Result<Option<String>, EosError>;
 }
@@ -94,6 +100,9 @@ pub enum EosOp {
     StatusSet {
         key: String,
         value: String,
+    },
+    StatusDel {
+        key: String,
     },
 }
 
@@ -287,6 +296,16 @@ impl EosControl for MockEosControl {
             .push(EosOp::StatusSet {
                 key: key.to_string(),
                 value: value.to_string(),
+            });
+        Ok(())
+    }
+
+    async fn status_del(&self, key: &str) -> Result<(), EosError> {
+        self.ops
+            .lock()
+            .expect("mock mutex poisoned")
+            .push(EosOp::StatusDel {
+                key: key.to_string(),
             });
         Ok(())
     }

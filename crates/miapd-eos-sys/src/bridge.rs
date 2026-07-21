@@ -119,6 +119,10 @@ mod ffi {
         /// Publish a `show daemon <name>` status field.
         fn status_set(self: Pin<&mut Agent>, key: &str, value: &str);
 
+        /// Delete a previously published status field (they otherwise
+        /// persist in Sysdb, even across daemon deregistration).
+        fn status_del(self: Pin<&mut Agent>, key: &str);
+
         /// Whether `intf_name` is known/usable for IP configuration
         /// (`ip_intf_mgr::exists`).
         fn intf_exists(self: &Agent, intf_name: &str) -> bool;

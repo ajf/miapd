@@ -6,7 +6,9 @@ pub mod message;
 pub mod retransmit;
 pub mod transport;
 
-pub use client::{BoundLease, ClientState, Dhcp6Client, LeaseEvent, LeaseSnapshot, StepOutcome};
+pub use client::{
+    BoundLease, ClientState, ClientStateName, Dhcp6Client, LeaseEvent, LeaseSnapshot, StepOutcome,
+};
 pub use message::{Dhcp6MessageExt, MessageFactory};
 pub use retransmit::{RetransmitParams, RetransmitTimer};
 pub use transport::{Dhcp6Transport, MockTransport, UdpTransport};

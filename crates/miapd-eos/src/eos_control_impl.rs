@@ -88,6 +88,10 @@ impl<T: EapiTransport> EosControl for EosControlImpl<T> {
         self.sdk.status_set(key, value).await
     }
 
+    async fn status_del(&self, key: &str) -> Result<(), EosError> {
+        self.sdk.status_del(key).await
+    }
+
     async fn agent_option(&self, key: &str) -> Result<Option<String>, EosError> {
         self.sdk.agent_option(key).await
     }

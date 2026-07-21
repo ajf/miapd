@@ -282,6 +282,11 @@ impl SdkBackend {
         self.call(move |agent| agent.status_set(&key, &value)).await
     }
 
+    pub async fn status_del(&self, key: &str) -> Result<(), EosError> {
+        let key = key.to_string();
+        self.call(move |agent| agent.status_del(&key)).await
+    }
+
     pub async fn agent_option(&self, key: &str) -> Result<Option<String>, EosError> {
         let key_owned = key.to_string();
         let value = self

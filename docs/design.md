@@ -266,8 +266,9 @@ Every non-trivial task should end with the clippy/fmt/test gate green.
 - **Real `EosControl`:** SDK backend (addressing/status via the shim, with Sysdb watch-event confirmation) + eAPI backend (`ipv6 nd prefix` writes and typed readback over the local unix socket — which required HTTP/1.0 framing against the nginx-fronted endpoint).
 - **Migration + reconciliation:** graceful prefix-change deprecation/withdrawal, startup reconcile, and restart-resume — all observed live against an on-box Kea lab server (§16), including server-death expiry and re-acquisition.
 - **Hardening:** clippy/fmt/`cargo deny` gates green in both feature flavors.
+- **Status publication (§12):** state, delegated prefix + lifetimes, per-interface /64s, last renewal, and last error published via `status_set` (with `status_del` cleanup on lease loss) — verified live through a bound→expiry→re-acquisition cycle.
 
-**Remaining:** SWIX packaging/deploy scripting for the daemon proper (`scripts/` are placeholders), runtime re-plan on agent-option changes, `status_set` publication of daemon state (§12), and the `ip_addr_merge_mode` policy decision (§18).
+**Remaining:** SWIX packaging/deploy scripting for the daemon proper (`scripts/` are placeholders), runtime re-plan on agent-option changes, and the `ip_addr_merge_mode` policy decision (§18).
 
 ---
 

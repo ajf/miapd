@@ -10,9 +10,10 @@ use dhcproto::v6::{self, MessageType};
 use dhcproto::{Decodable, Decoder, Encodable, Encoder};
 use miapd_core::lease::LeaseTimer;
 use miapd_core::types::{DelegatedPrefix, Duid, LifetimeSeconds, PreferredLifetime, ValidLifetime};
+use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
 /// Everything the daemon core needs to persist/act on a lease: enough to
@@ -125,6 +126,43 @@ pub enum ClientState {
     Bound(BoundLease),
     Renewing(BoundLease),
     Rebinding(BoundLease),
+}
+
+/// Just the name of a [`ClientState`], stripped of its payload — what the
+/// daemon publishes via `status_set` (design brief §12: "current state
+/// (Bound/Renewing/…)") through the watch channel [`Dhcp6Client::run`]
+/// updates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClientStateName {
+    Soliciting,
+    Requesting,
+    Bound,
+    Renewing,
+    Rebinding,
+}
+
+impl fmt::Display for ClientStateName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Soliciting => "Soliciting",
+            Self::Requesting => "Requesting",
+            Self::Bound => "Bound",
+            Self::Renewing => "Renewing",
+            Self::Rebinding => "Rebinding",
+        })
+    }
+}
+
+impl ClientState {
+    pub fn name(&self) -> ClientStateName {
+        match self {
+            Self::Soliciting => ClientStateName::Soliciting,
+            Self::Requesting { .. } => ClientStateName::Requesting,
+            Self::Bound(_) => ClientStateName::Bound,
+            Self::Renewing(_) => ClientStateName::Renewing,
+            Self::Rebinding(_) => ClientStateName::Rebinding,
+        }
+    }
 }
 
 /// The result of feeding one received message through [`Dhcp6Client::on_message`].
@@ -384,13 +422,25 @@ impl Dhcp6Client {
 
     /// Drive the client forever: solicit, request, sit Bound until T1,
     /// renew, rebind if needed, repeat. Emits [`LeaseEvent`]s to `events`
-    /// as the daemon core's only view into what happened.
+    /// as the daemon core's view of what happened, and keeps `state_tx`
+    /// current with the state machine's position (only distinct values
+    /// wake watchers).
     pub async fn run(
         mut self,
         transport: Arc<dyn Dhcp6Transport>,
         events: mpsc::Sender<LeaseEvent>,
+        state_tx: watch::Sender<ClientStateName>,
     ) -> ! {
         loop {
+            let name = self.state.name();
+            state_tx.send_if_modified(|current| {
+                if *current == name {
+                    false
+                } else {
+                    *current = name;
+                    true
+                }
+            });
             match &self.state {
                 ClientState::Soliciting => {
                     // SOL_MAX_RC/MRD are both 0 (unbounded) per RFC 8415 —
@@ -738,9 +788,10 @@ mod tests {
         mock.push_incoming(reply_buf);
 
         let (tx, mut rx) = mpsc::channel(8);
+        let (state_tx, state_rx) = watch::channel(ClientStateName::Soliciting);
         let client = Dhcp6Client::new(factory());
         let transport: Arc<dyn Dhcp6Transport> = mock.clone();
-        let handle = tokio::spawn(client.run(transport, tx));
+        let handle = tokio::spawn(client.run(transport, tx, state_tx));
 
         let event = tokio::time::timeout(StdDuration::from_secs(2), rx.recv())
             .await
@@ -753,6 +804,17 @@ mod tests {
             }
             other => panic!("expected Acquired, got {other:?}"),
         }
+
+        // The state watch must have progressed to Bound alongside the
+        // Acquired event.
+        tokio::time::timeout(StdDuration::from_secs(2), async {
+            let mut state_rx = state_rx;
+            while *state_rx.borrow() != ClientStateName::Bound {
+                state_rx.changed().await.expect("state channel closed");
+            }
+        })
+        .await
+        .expect("client never reported Bound");
 
         handle.abort();
 

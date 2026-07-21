@@ -9,23 +9,54 @@ use miapd_core::eos_control::EosControl;
 use miapd_core::error::{EosError, PlanError, StoreError};
 use miapd_core::lease::{InFlightMigration, Lease};
 use miapd_core::lease_store::LeaseStore;
-use miapd_core::planner::{ActualInterfaceState, PrefixPlanner};
+use miapd_core::planner::{ActualInterfaceState, DownstreamPlan, PrefixPlanner};
 use miapd_core::types::{
     DelegatedPrefix, DownstreamInterface, DownstreamPrefix, Iaid, LifetimeSeconds,
     PreferredLifetime, PrefixLen, ValidLifetime,
 };
-use miapd_dhcp::{LeaseEvent, LeaseSnapshot};
+use miapd_dhcp::{ClientStateName, LeaseEvent, LeaseSnapshot};
 use std::net::Ipv6Addr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 use thiserror::Error;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 /// A single IA_PD per the design brief's current scope (§18: "current
 /// scope is one upstream, one IA_PD").
 const IAID: Iaid = Iaid::new(1);
 
 const DOWNSTREAM_PREFIX_LEN: PrefixLen = PrefixLen::SLASH64;
+
+/// The closed set of `show daemon miapd` status fields this daemon
+/// publishes (design brief §12: "current state (Bound/Renewing/…),
+/// delegated prefix, per-interface assigned /64 + lifetimes, last error,
+/// time of last renewal").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StatusKey {
+    /// The DHCPv6 client state machine's position.
+    State,
+    /// The current delegated prefix and its lifetimes.
+    Prefix,
+    /// When the lease was last acquired or renewed.
+    LastRenewal,
+    /// The most recent error (config validation or apply failure).
+    LastError,
+    /// One entry per configured downstream interface: its /64, the
+    /// switch's address, and the advertised lifetimes.
+    Downstream(DownstreamInterface),
+}
+
+impl StatusKey {
+    pub fn key(&self) -> String {
+        match self {
+            Self::State => "state".to_string(),
+            Self::Prefix => "prefix".to_string(),
+            Self::LastRenewal => "last-renewal".to_string(),
+            Self::LastError => "last-error".to_string(),
+            Self::Downstream(interface) => format!("downstream:{interface}"),
+        }
+    }
+}
 
 #[derive(Debug, Error)]
 pub enum DaemonError {
@@ -112,20 +143,65 @@ impl<E: EosControl + ?Sized, S: LeaseStore + ?Sized> Daemon<E, S> {
     pub async fn on_lease_event(&self, event: LeaseEvent) -> Result<(), DaemonError> {
         match event {
             LeaseEvent::Acquired(snapshot) | LeaseEvent::Renewed(snapshot) => {
-                self.apply_snapshot(&snapshot).await?;
+                let plans = self.apply_snapshot(&snapshot).await?;
                 self.store
                     .save_lease(&self.lease_from_snapshot(&snapshot))?;
+                self.publish_lease_status(&snapshot, &plans).await;
                 Ok(())
             }
             LeaseEvent::Changed { old, new } => {
                 // §9 ordering is deliberate: install the new prefix first
                 // so hosts start seeing it, *then* deprecate the old one.
-                self.apply_snapshot(&new).await?;
+                let plans = self.apply_snapshot(&new).await?;
                 self.begin_migration(old, &new).await?;
                 self.store.save_lease(&self.lease_from_snapshot(&new))?;
+                self.publish_lease_status(&new, &plans).await;
                 Ok(())
             }
             LeaseEvent::Lost => self.withdraw_everything().await,
+        }
+    }
+
+    /// Publish a status field, logging rather than failing on error —
+    /// status visibility must never take the daemon down.
+    async fn publish(&self, key: StatusKey, value: &str) {
+        if let Err(e) = self.eos.status_set(&key.key(), value).await {
+            tracing::warn!(key = %key.key(), error = %e, "status_set failed");
+        }
+    }
+
+    /// Remove a status field, logging rather than failing on error.
+    async fn unpublish(&self, key: StatusKey) {
+        if let Err(e) = self.eos.status_del(&key.key()).await {
+            tracing::warn!(key = %key.key(), error = %e, "status_del failed");
+        }
+    }
+
+    /// §12: publish the delegated prefix, the per-interface assignments,
+    /// and the time of this acquisition/renewal.
+    async fn publish_lease_status(&self, snapshot: &LeaseSnapshot, plans: &[DownstreamPlan]) {
+        self.publish(
+            StatusKey::Prefix,
+            &format!(
+                "{} (valid {}, preferred {})",
+                snapshot.prefix, snapshot.valid, snapshot.preferred
+            ),
+        )
+        .await;
+        self.publish(
+            StatusKey::LastRenewal,
+            &humantime::format_rfc3339_seconds(SystemTime::now()).to_string(),
+        )
+        .await;
+        for plan in plans {
+            self.publish(
+                StatusKey::Downstream(plan.interface.clone()),
+                &format!(
+                    "{} addr {} (valid {}, preferred {})",
+                    plan.prefix, plan.switch_address, plan.valid_lifetime, plan.preferred_lifetime
+                ),
+            )
+            .await;
         }
     }
 
@@ -142,7 +218,10 @@ impl<E: EosControl + ?Sized, S: LeaseStore + ?Sized> Daemon<E, S> {
         }
     }
 
-    async fn apply_snapshot(&self, snapshot: &LeaseSnapshot) -> Result<(), DaemonError> {
+    async fn apply_snapshot(
+        &self,
+        snapshot: &LeaseSnapshot,
+    ) -> Result<Vec<DownstreamPlan>, DaemonError> {
         let plans = PrefixPlanner::plan(
             &snapshot.prefix,
             &self.config.downstreams,
@@ -162,7 +241,7 @@ impl<E: EosControl + ?Sized, S: LeaseStore + ?Sized> Daemon<E, S> {
                 )
                 .await?;
         }
-        Ok(())
+        Ok(plans)
     }
 
     /// Prefix-change migration (§9): deprecate the old prefix on every
@@ -281,15 +360,28 @@ impl<E: EosControl + ?Sized, S: LeaseStore + ?Sized> Daemon<E, S> {
                 .await?;
         }
         self.store.clear_lease()?;
+        self.publish(StatusKey::Prefix, "none (lease lost)").await;
+        for plan in &plans {
+            self.unpublish(StatusKey::Downstream(plan.interface.clone()))
+                .await;
+        }
         Ok(())
     }
 
-    /// Run forever: apply DHCP lease events as they arrive, and
-    /// periodically check for migrations whose drain deadline has
-    /// elapsed. Returns when `dhcp_events` closes (used in tests; the
-    /// real daemon's channel never closes).
-    pub async fn run(self, mut dhcp_events: mpsc::Receiver<LeaseEvent>) {
+    /// Run forever: apply DHCP lease events as they arrive, publish the
+    /// client's state transitions, and periodically check for migrations
+    /// whose drain deadline has elapsed. Returns when `dhcp_events`
+    /// closes (used in tests; the real daemon's channel never closes).
+    pub async fn run(
+        self,
+        mut dhcp_events: mpsc::Receiver<LeaseEvent>,
+        mut state_rx: watch::Receiver<ClientStateName>,
+    ) {
         let mut drain_ticker = tokio::time::interval(Duration::from_secs(30));
+        let initial_state = *state_rx.borrow_and_update();
+        self.publish(StatusKey::State, &initial_state.to_string())
+            .await;
+        let mut state_alive = true;
         loop {
             tokio::select! {
                 event = dhcp_events.recv() => {
@@ -297,14 +389,27 @@ impl<E: EosControl + ?Sized, S: LeaseStore + ?Sized> Daemon<E, S> {
                         Some(event) => {
                             if let Err(e) = self.on_lease_event(event).await {
                                 tracing::error!(error = %e, "applying DHCPv6 lease event");
+                                self.publish(StatusKey::LastError, &e.to_string()).await;
                             }
                         }
                         None => return,
                     }
                 }
+                changed = state_rx.changed(), if state_alive => {
+                    match changed {
+                        Ok(()) => {
+                            let state = *state_rx.borrow_and_update();
+                            self.publish(StatusKey::State, &state.to_string()).await;
+                        }
+                        // The client task is gone (shutdown); stop
+                        // selecting on this branch rather than spinning.
+                        Err(_) => state_alive = false,
+                    }
+                }
                 _ = drain_ticker.tick() => {
                     if let Err(e) = self.drain_migrations().await {
                         tracing::error!(error = %e, "draining in-flight migrations");
+                        self.publish(StatusKey::LastError, &e.to_string()).await;
                     }
                 }
             }
@@ -359,6 +464,24 @@ mod tests {
         )
     }
 
+    /// Just the switch-config operations, with status publications
+    /// filtered out — for tests asserting apply/withdraw ordering.
+    fn config_ops(ops: Vec<EosOp>) -> Vec<EosOp> {
+        ops.into_iter()
+            .filter(|op| !matches!(op, EosOp::StatusSet { .. } | EosOp::StatusDel { .. }))
+            .collect()
+    }
+
+    /// The (key, value) pairs published via status_set, in order.
+    fn status_sets(ops: Vec<EosOp>) -> Vec<(String, String)> {
+        ops.into_iter()
+            .filter_map(|op| match op {
+                EosOp::StatusSet { key, value } => Some((key, value)),
+                _ => None,
+            })
+            .collect()
+    }
+
     #[tokio::test]
     async fn acquired_applies_desired_state_and_persists_lease() {
         let d = daemon(test_config(3600));
@@ -366,7 +489,7 @@ mod tests {
             .await
             .unwrap();
 
-        let ops = d.eos.ops();
+        let ops = config_ops(d.eos.ops());
         assert!(matches!(ops[0], EosOp::AddAddress { .. }));
         assert!(matches!(ops[1], EosOp::SetNdPrefix { .. }));
 
@@ -375,6 +498,33 @@ mod tests {
             lease.delegated_prefix.net(),
             "2001:db8:abcd::/56".parse().unwrap()
         );
+    }
+
+    #[tokio::test]
+    async fn acquired_publishes_prefix_downstreams_and_renewal_time() {
+        let d = daemon(test_config(3600));
+        d.on_lease_event(LeaseEvent::Acquired(snapshot("2001:db8:abcd::/56", 3600)))
+            .await
+            .unwrap();
+
+        let statuses = status_sets(d.eos.ops());
+        let get = |key: &str| {
+            statuses
+                .iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.clone())
+                .unwrap_or_else(|| panic!("status key {key:?} not published"))
+        };
+
+        assert_eq!(
+            get("prefix"),
+            "2001:db8:abcd::/56 (valid 3600s, preferred 1800s)"
+        );
+        assert_eq!(
+            get("downstream:Ethernet1"),
+            "2001:db8:abcd::/64 addr 2001:db8:abcd::1 (valid 3600s, preferred 1800s)"
+        );
+        assert!(!get("last-renewal").is_empty());
     }
 
     #[tokio::test]
@@ -392,7 +542,7 @@ mod tests {
         .await
         .unwrap();
 
-        let ops = d.eos.ops();
+        let ops = config_ops(d.eos.ops());
         // The first two ops are from the initial Acquired; migration ops
         // follow, in §9's order: install the new prefix first (hosts
         // start migrating), then deprecate the old.
@@ -525,11 +675,44 @@ mod tests {
 
         d.on_lease_event(LeaseEvent::Lost).await.unwrap();
 
-        let ops = d.eos.ops();
+        let ops = config_ops(d.eos.ops());
         assert!(matches!(
             ops.last().unwrap(),
             EosOp::RemoveAddress { .. } | EosOp::RemoveNdPrefix { .. }
         ));
         assert!(d.store.load_lease().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn lost_publishes_no_prefix_and_removes_downstream_keys() {
+        let d = daemon(test_config(1800));
+        d.on_lease_event(LeaseEvent::Acquired(snapshot("2001:db8:abcd::/56", 3600)))
+            .await
+            .unwrap();
+
+        d.on_lease_event(LeaseEvent::Lost).await.unwrap();
+
+        let statuses = status_sets(d.eos.ops());
+        let prefix_values: Vec<&str> = statuses
+            .iter()
+            .filter(|(k, _)| k == "prefix")
+            .map(|(_, v)| v.as_str())
+            .collect();
+        assert_eq!(
+            prefix_values.last().copied(),
+            Some("none (lease lost)"),
+            "prefix status must reflect the lost lease"
+        );
+
+        let deleted: Vec<String> = d
+            .eos
+            .ops()
+            .into_iter()
+            .filter_map(|op| match op {
+                EosOp::StatusDel { key } => Some(key),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(deleted, vec!["downstream:Ethernet1".to_string()]);
     }
 }

@@ -34,11 +34,16 @@ Kea DHCPv6-PD lab server:
   migration (new prefix installed, old deprecated through a drain window,
   then withdrawn), and clean teardown + re-acquisition across server
   death and lease expiry.
+- **Status publication** (design brief §12): `show daemon miapd` reports
+  the client state, delegated prefix + lifetimes, per-interface /64
+  assignments, last-renewal time, and last error; on lease loss the
+  prefix reads `none (lease lost)` and the per-interface entries are
+  removed via `status_del`. Verified live through a full
+  bound→expiry→re-acquisition cycle.
 
 Remaining work: SWIX packaging/deploy scripts for the daemon proper
 (`scripts/` are placeholders), runtime re-planning on agent-option changes,
-`status_set` publication of daemon state, and a decision on
-`ip_addr_merge_mode` policy (design brief §18).
+and a decision on `ip_addr_merge_mode` policy (design brief §18).
 
 ## Layout
 

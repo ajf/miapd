@@ -39,6 +39,7 @@ rand = "0.8"
 async-trait = "0.1"
 socket2 = { version = "0.5", features = ["all"] }
 libc = "0.2"
+humantime = "2"
 
 [profile.release]
 lto = true

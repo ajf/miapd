@@ -14,7 +14,7 @@ use miapd_core::types::{Duid, Iaid, UpstreamInterface};
 use miapd_dhcp::{Dhcp6Client, Dhcp6Transport, MessageFactory, UdpTransport};
 use std::sync::Arc;
 use std::time::SystemTime;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 #[cfg(feature = "sdk")]
 fn build_eos_control() -> Arc<dyn EosControl> {
@@ -78,9 +78,21 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let eos: Arc<dyn EosControl> = build_eos_control();
-    let config = DaemonConfig::load(eos.as_ref())
-        .await
-        .context("loading daemon configuration")?;
+    let config = match DaemonConfig::load(eos.as_ref()).await {
+        Ok(config) => config,
+        Err(e) => {
+            // §12: publish validation errors via status_set so
+            // `show daemon miapd` shows the misconfig (the status
+            // persists across the ProcMgr restart this exit triggers).
+            let _ = eos
+                .status_set(
+                    &crate::daemon::StatusKey::LastError.key(),
+                    &format!("configuration error: {e}"),
+                )
+                .await;
+            return Err(e).context("loading daemon configuration");
+        }
+    };
     tracing::info!(?config, "loaded configuration");
 
     let store = Arc::new(open_lease_store()?);
@@ -116,7 +128,8 @@ async fn main() -> anyhow::Result<()> {
     );
 
     let (events_tx, events_rx) = mpsc::channel(16);
-    let dhcp_handle = tokio::spawn(dhcp_client.run(transport, events_tx));
+    let (state_tx, state_rx) = watch::channel(miapd_dhcp::ClientStateName::Soliciting);
+    let dhcp_handle = tokio::spawn(dhcp_client.run(transport, events_tx, state_tx));
 
     let daemon = Daemon::new(config, eos, store);
     daemon
@@ -125,7 +138,7 @@ async fn main() -> anyhow::Result<()> {
         .context("startup reconciliation")?;
 
     tokio::select! {
-        () = daemon.run(events_rx) => {}
+        () = daemon.run(events_rx, state_rx) => {}
         _ = tokio::signal::ctrl_c() => {
             tracing::info!("received shutdown signal, stopping");
         }

@@ -62,6 +62,7 @@ class Agent : public eos::agent_handler, public eos::ip_intf_handler {
 
   rust::String agent_option(rust::Str name) const;
   void status_set(rust::Str key, rust::Str value);
+  void status_del(rust::Str key);
 
   // Diagnostics for the ip_intf surface (see eos/ip_intf.h):
   // - `intf_exists`: whether the interface is known/usable for IP config.

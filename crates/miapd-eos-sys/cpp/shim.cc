@@ -66,6 +66,11 @@ void Agent::status_set(rust::Str key, rust::Str value) {
   get_agent_mgr()->status_set(to_std_string(key), to_std_string(value));
 }
 
+void Agent::status_del(rust::Str key) {
+  eos::sdk_scoped_lock lock;
+  get_agent_mgr()->status_del(to_std_string(key));
+}
+
 bool Agent::intf_exists(rust::Str intf_name) const {
   eos::sdk_scoped_lock lock;
   eos::intf_id_t intf(to_std_string(intf_name));

@@ -449,15 +449,36 @@ impl LifetimeSeconds {
     }
 }
 
+impl fmt::Display for LifetimeSeconds {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Finite(secs) => write!(f, "{secs}s"),
+            Self::Infinite => f.write_str("infinite"),
+        }
+    }
+}
+
 /// The preferred lifetime of a delegated prefix or advertised RA prefix —
 /// distinct from [`ValidLifetime`] so the two can never be swapped by
 /// argument-order mistake.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PreferredLifetime(pub LifetimeSeconds);
 
+impl fmt::Display for PreferredLifetime {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0, f)
+    }
+}
+
 /// The valid lifetime of a delegated prefix or advertised RA prefix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ValidLifetime(pub LifetimeSeconds);
+
+impl fmt::Display for ValidLifetime {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0, f)
+    }
+}
 
 #[cfg(test)]
 mod tests {
