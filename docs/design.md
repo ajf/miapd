@@ -232,7 +232,7 @@ All proposed dependencies are GPLv3-compatible (permissive or MIT/Apache-2.0, wh
 ## 15. Build & packaging
 
 - **Compile on the switch over SSH** (user-provided access) to guarantee glibc/toolchain match with EOS's runtime. Install a Rust toolchain in the on-switch build environment (or a matching container/chroot the user can point at). Confirm the C++ shim compiles with the switch's toolchain against the installed SDK headers/libs. *[implemented: the switch has no compiler and no internet egress, so the container/chroot fallback is the real path — an AlmaLinux 9.3 container matching the switch's glibc (2.34), with EosSdk headers from the matching GitHub tag and the switch's own `libeos.so` as the link target. See `crates/miapd-eos-sys/README.md`.]*
-- Package as a **SWIX** extension (RPM inside SWIX) that drops the binary and registers the daemon. Provide the `daemon` config snippet in the docs. *[implemented for the smoke binary via the on-switch `/usr/bin/swix create` tool; the daemon's own packaging scripts are still placeholders.]*
+- Package as a **SWIX** extension (RPM inside SWIX) that drops the binary and registers the daemon. Provide the `daemon` config snippet in the docs. *[implemented: `scripts/package-swix.sh` builds the RPM + SWIX in the build container (the SWIX zip layout was learned from the on-switch `/usr/bin/swix` source), `scripts/deploy-over-ssh.sh` installs/replaces the extension and bounces the daemon; the config snippet is in the README. Verified live: daemon bound running from the RPM-installed `/usr/bin/miapd`.]*
 - Provide a `justfile`/`Makefile` (or cargo-xtask) for: build, clippy, test, package-swix, deploy-over-ssh, tail-logs.
 
 ---
@@ -268,7 +268,9 @@ Every non-trivial task should end with the clippy/fmt/test gate green.
 - **Hardening:** clippy/fmt/`cargo deny` gates green in both feature flavors.
 - **Status publication (§12):** state, delegated prefix + lifetimes, per-interface /64s, last renewal, and last error published via `status_set` (with `status_del` cleanup on lease loss) — verified live through a bound→expiry→re-acquisition cycle.
 
-**Remaining:** SWIX packaging/deploy scripting for the daemon proper (`scripts/` are placeholders), runtime re-plan on agent-option changes, and the `ip_addr_merge_mode` policy decision (§18).
+- **SWIX packaging (§15):** container-built RPM + SWIX via `scripts/package-swix.sh`, install/replace/persist via `scripts/deploy-over-ssh.sh` — daemon verified bound running from the RPM-installed `/usr/bin/miapd`.
+
+**Remaining:** runtime re-plan on agent-option changes, and the `ip_addr_merge_mode` policy decision (§18).
 
 ---
 

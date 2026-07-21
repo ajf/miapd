@@ -33,7 +33,8 @@ deny:
     cargo deny check licenses
 
 # Package the release binary as a SWIX extension (RPM inside SWIX).
-package-swix: build-sdk
+# Builds inside the miapd-build container (see crates/miapd-eos-sys/README.md).
+package-swix:
     ./scripts/package-swix.sh
 
 # Copy the built binary to the switch and restart the daemon over SSH.

@@ -41,9 +41,13 @@ Kea DHCPv6-PD lab server:
   removed via `status_del`. Verified live through a full
   bound→expiry→re-acquisition cycle.
 
-Remaining work: SWIX packaging/deploy scripts for the daemon proper
-(`scripts/` are placeholders), runtime re-planning on agent-option changes,
-and a decision on `ip_addr_merge_mode` policy (design brief §18).
+- **SWIX packaging** (design brief §15): `just package-swix` +
+  `just deploy-over-ssh` — verified on the switch: extension installs
+  (available/installed/boot), the daemon runs from the RPM-installed
+  `/usr/bin/miapd`, and redeploy cleanly replaces a prior version.
+
+Remaining work: runtime re-planning on agent-option changes, and a
+decision on `ip_addr_merge_mode` policy (design brief §18).
 
 ## Layout
 
@@ -85,6 +89,22 @@ full recipe:
 just build-sdk   # requires EOS_SDK_DIR pointing at include/eos + the switch's libeos.so*
 ```
 
+## Packaging and deploying
+
+```
+just package-swix                # → target/swix/miapd-<version>.x86_64.swix
+just deploy-over-ssh admin@sw1   # install/replace the extension, bounce the daemon
+```
+
+`package-swix` builds the release binary in the build container, wraps it
+in an RPM installing `/usr/bin/miapd`, and produces the SWIX (a stored zip
+of `manifest.txt` + the RPM — the same layout the on-switch
+`/usr/bin/swix create` tool emits). `deploy-over-ssh` copies the SWIX
+over, uninstalls any previous miapd extension, installs the new one,
+persists it across reboots (`copy installed-extensions boot-extensions`),
+and restarts `daemon miapd` if configured. Extra ssh flags (a key, a
+port) go in `MIAPD_SSH_OPTS`.
+
 ## Running on a switch
 
 The daemon needs eAPI's local unix-socket endpoint enabled (no network
@@ -101,7 +121,7 @@ dashes — EOS rejects them):
 
 ```
 daemon miapd
-   exec /mnt/flash/miapd-lab/miapd
+   exec /usr/bin/miapd
    option upstream-interface value Vlan100
    option prefix-hint-length value 56
    option downstream value Ethernet1:0:1,Ethernet2:1:beef
