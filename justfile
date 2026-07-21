@@ -37,10 +37,6 @@ deny:
 package-swix:
     ./scripts/package-swix.sh
 
-# Copy the built binary to the switch and restart the daemon over SSH.
-deploy-over-ssh switch:
-    ./scripts/deploy-over-ssh.sh {{switch}}
-
 # Tail miapd's syslog output on the switch over SSH.
 tail-logs switch:
     ssh {{switch}} 'tail -f /var/log/messages | grep miapd'

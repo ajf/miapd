@@ -100,7 +100,7 @@ The SDK is C++. Approach:
 - Write a **minimal C++ shim** exposing only the SDK surface we need (agent registration/lifecycle, option reads, `status_set`, and `ip_intf_mgr` add/del/read for IPv6 addresses). Bridge it to Rust with the **`cxx`** crate (preferred — safe, idiomatic, generates the FFI both ways) or hand-rolled `extern "C"` + `bindgen` if `cxx` proves awkward against the SDK's manager/handler pattern.
 - The SDK's event loop is callback-driven (`agent_main_loop`). Decide the threading model early: run the SDK loop on its own thread and bridge events to the tokio world via channels, OR drive everything from the SDK loop and use a current-thread tokio runtime. **Recommendation:** SDK loop on a dedicated thread; forward `on_agent_option` / `on_agent_enabled` / reconnect events into an `mpsc` channel the async core consumes. Keep all SDK object access on the SDK thread (SDK managers are not thread-safe).
 
-**De-risk before writing the daemon (explicit user instruction):** Build and run a *tiny* binary on the switch that: links the shim, registers a trivial agent, reads one agent-option, publishes one `status_set` value visible in `show daemon`, and adds+removes one IPv6 address on a scratch interface via `ip_intf_mgr`. Do **not** proceed to the full daemon until this compiles and runs on the target switch. This validates the toolchain, the C++/Rust bridge, the SWIX packaging, and the SDK linkage in one shot — the four things most likely to force a rewrite if discovered late. *[implemented: this is `bridge-smoke` in `crates/hw-smoke`, and it ran clean on real hardware — see `crates/miapd-eos-sys/README.md` for the findings it surfaced.]*
+**De-risk before writing the daemon (explicit user instruction):** Build and run a *tiny* binary on the switch that: links the shim, registers a trivial agent, reads one agent-option, publishes one `status_set` value visible in `show daemon`, and adds+removes one IPv6 address on a scratch interface via `ip_intf_mgr`. Do **not** proceed to the full daemon until this compiles and runs on the target switch. This validates the toolchain, the C++/Rust bridge, the SWIX packaging, and the SDK linkage in one shot — the four things most likely to force a rewrite if discovered late. *[done: this de-risk pass ran clean on real hardware — see `crates/miapd-eos-sys/README.md` for the findings it surfaced.]*
 
 ---
 
@@ -232,8 +232,8 @@ All proposed dependencies are GPLv3-compatible (permissive or MIT/Apache-2.0, wh
 ## 15. Build & packaging
 
 - **Compile on the switch over SSH** (user-provided access) to guarantee glibc/toolchain match with EOS's runtime. Install a Rust toolchain in the on-switch build environment (or a matching container/chroot the user can point at). Confirm the C++ shim compiles with the switch's toolchain against the installed SDK headers/libs. *[implemented: the switch has no compiler and no internet egress, so the container/chroot fallback is the real path — an AlmaLinux 9.3 container matching the switch's glibc (2.34), with EosSdk headers from the matching GitHub tag and the switch's own `libeos.so` as the link target. See `crates/miapd-eos-sys/README.md`.]*
-- Package as a **SWIX** extension (RPM inside SWIX) that drops the binary and registers the daemon. Provide the `daemon` config snippet in the docs. *[implemented: `scripts/package-swix.sh` builds the RPM + SWIX in the build container (the SWIX zip layout was learned from the on-switch `/usr/bin/swix` source), `scripts/deploy-over-ssh.sh` installs/replaces the extension and bounces the daemon; the config snippet is in the README. Verified live: daemon bound running from the RPM-installed `/usr/bin/miapd`.]*
-- Provide a `justfile`/`Makefile` (or cargo-xtask) for: build, clippy, test, package-swix, deploy-over-ssh, tail-logs.
+- Package as a **SWIX** extension (RPM inside SWIX) that drops the binary and registers the daemon. Provide the `daemon` config snippet in the docs. *[implemented: `scripts/package-swix.sh` builds the RPM + SWIX in the build container (the SWIX zip layout was learned from the on-switch `/usr/bin/swix` source); the install commands and config snippet are in the README. Verified live: daemon bound running from the RPM-installed `/usr/bin/miapd`.]*
+- Provide a `justfile`/`Makefile` (or cargo-xtask) for: build, clippy, test, package-swix, tail-logs.
 
 ---
 
@@ -248,7 +248,7 @@ All proposed dependencies are GPLv3-compatible (permissive or MIT/Apache-2.0, wh
   - `LeaseStore` against `:memory:` sqlite: persistence round-trips and restart-resume of in-flight migrations.
 - **Golden packet tests:** encode our SOLICIT/REQUEST/RENEW with `dhcproto` and assert byte-level structure (IA_PD present, IA_NA absent, ORO/DUID correct).
 - **Integration harness (optional, hardware-free):** a local mock DHCPv6 server (a test-only responder) exercising the real UDP path over loopback with multicast disabled — validates socket/transport wiring without a server on the wire.
-- **On-switch, controlled:** the smoke binaries in `crates/hw-smoke` (§6). Then the full daemon tested against a **lab/mock DHCPv6-PD server** (e.g. a local `kea`/`dnsmasq`/`wide-dhcpv6` instance on a directly connected port) — **never** the Comcast uplink. Verify address assignment, RA/`ipv6 nd prefix` state via `show`, and a manual prefix-change migration. *[implemented: EOS ships `kea-dhcp6` on-box, so the lab ran Kea on a scratch SVI with the client on the same interface (local multicast loop, zero cabling) — the full lifecycle including renewals, restart-resume, prefix-change migration, and expiry/recovery was observed live.]*
+- **On-switch, controlled:** the §6 de-risk pass first. Then the full daemon tested against a **lab/mock DHCPv6-PD server** (e.g. a local `kea`/`dnsmasq`/`wide-dhcpv6` instance on a directly connected port) — **never** the Comcast uplink. Verify address assignment, RA/`ipv6 nd prefix` state via `show`, and a manual prefix-change migration. *[implemented: EOS ships `kea-dhcp6` on-box, so the lab ran Kea on a scratch SVI with the client on the same interface (local multicast loop, zero cabling) — the full lifecycle including renewals, restart-resume, prefix-change migration, and expiry/recovery was observed live.]*
 
 Every non-trivial task should end with the clippy/fmt/test gate green.
 
@@ -260,7 +260,7 @@ Every non-trivial task should end with the clippy/fmt/test gate green.
 
 **Done and validated on real hardware** (Arista DCS-7050SX3-48YC12-F, EOS 4.33.0F, EosSdk 2.23.1):
 
-- **SDK bridge de-risk:** C++ shim + `cxx`, exercised end to end by `bridge-smoke` (`crates/hw-smoke`) — agent registration, option read, `status_set`, IPv6 address add/del via `ip_intf_mgr`, and SWIX packaging via the on-switch `swix` tool.
+- **SDK bridge de-risk:** C++ shim + `cxx`, exercised end to end on the switch — agent registration, option read, `status_set`, IPv6 address add/del via `ip_intf_mgr`, and SWIX packaging via the on-switch `swix` tool.
 - **Core domain, no hardware:** types, `PrefixPlanner`, `LeaseStore` (sqlite + mock), `EosControl` trait + mock, unit + golden-packet tests.
 - **DHCPv6 client:** IA_PD state machine over `dhcproto` + mock transport; RFC 8415 §15 timers, renew/rebind, StatusCode handling, multi-IAPrefix Replies (§18.2.10.1 migration shape).
 - **Real `EosControl`:** SDK backend (addressing/status via the shim, with Sysdb watch-event confirmation) + eAPI backend (`ipv6 nd prefix` writes and typed readback over the local unix socket — which required HTTP/1.0 framing against the nginx-fronted endpoint).
@@ -268,7 +268,7 @@ Every non-trivial task should end with the clippy/fmt/test gate green.
 - **Hardening:** clippy/fmt/`cargo deny` gates green in both feature flavors.
 - **Status publication (§12):** state, delegated prefix + lifetimes, per-interface /64s, last renewal, and last error published via `status_set` (with `status_del` cleanup on lease loss) — verified live through a bound→expiry→re-acquisition cycle.
 
-- **SWIX packaging (§15):** container-built RPM + SWIX via `scripts/package-swix.sh`, install/replace/persist via `scripts/deploy-over-ssh.sh` — daemon verified bound running from the RPM-installed `/usr/bin/miapd`.
+- **SWIX packaging (§15):** container-built RPM + SWIX via `scripts/package-swix.sh` — daemon verified bound running from the RPM-installed `/usr/bin/miapd`.
 
 - **Runtime re-plan (§12):** option changes reload + validate in place — downstream additions install from the current lease, removals drain via the §9 migration machinery (with the switch address captured in the migration record, since the interface has left the config by drain time), invalid config is rejected and published as `last-error`, and client-affecting options rebuild the DHCPv6 client in-process (same PID, lease resumed). Verified live for all four paths.
 

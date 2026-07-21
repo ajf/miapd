@@ -2,8 +2,8 @@
 //! plus agent status/config, via the `miapd-eos-sys` cxx bridge.
 //!
 //! Validated end-to-end on real hardware (2026-07-21 — see
-//! `crates/miapd-eos-sys/README.md` and `crates/hw-smoke`). Ports the
-//! `AgentHandle` pattern validated there: a dedicated OS thread runs
+//! `crates/miapd-eos-sys/README.md`). Uses the `AgentHandle` pattern
+//! validated there: a dedicated OS thread runs
 //! `Agent::run()` (the SDK's blocking main loop) while every other call
 //! goes through
 //! `tokio::task::spawn_blocking`, `.await`ed before returning, so the

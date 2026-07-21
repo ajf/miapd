@@ -158,7 +158,7 @@ pub use ffi::{Agent, new_agent};
 // mechanism (eos/sdk.h) for safely calling into manager objects from a
 // thread other than the one running `main_loop`. `run()` itself must only
 // ever be invoked from the single dedicated thread that owns it; callers
-// are responsible for that invariant (see hw-smoke's `AgentHandle` for
-// the pattern).
+// are responsible for that invariant (see `SdkBackend`'s `AgentHandle`
+// in `miapd-eos` for the pattern).
 unsafe impl Send for Agent {}
 unsafe impl Sync for Agent {}

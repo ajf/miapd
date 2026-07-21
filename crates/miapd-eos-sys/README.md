@@ -7,9 +7,8 @@ only the plain Rust surface in `src/bridge.rs`.
 
 ## Status: validated on real hardware
 
-The shim ran against a real switch (Arista DCS-7050SX3-48YC12-F, EOS
-4.33.0F, EosSdk 2.23.1) over SSH, via the `bridge-smoke` binary in
-`crates/hw-smoke`:
+The shim was validated against a real switch (Arista DCS-7050SX3-48YC12-F,
+EOS 4.33.0F, EosSdk 2.23.1):
 
 1. **SDK version confirmed**: `show version detail` → EosSdk 2.23.1 —
    exactly matching a tagged release at github.com/aristanetworks/EosSdk
@@ -23,7 +22,7 @@ The shim ran against a real switch (Arista DCS-7050SX3-48YC12-F, EOS
    available; this container is the "matching container/chroot" fallback
    the brief anticipated.
 3. **Agent registration, `agent_option`, `status_set`** confirmed live,
-   visible in `show daemon bridgesmoke`.
+   visible in `show daemon <name>`.
 4. **`ip_addr_add`/`ip_addr_del`** confirmed by reading back
    `ip_intf_mgr::ip_addrs()` and independently via `show ipv6 interface`
    on a scratch loopback (never a real physical interface).
@@ -88,12 +87,32 @@ Compile in an environment whose glibc matches the target switch's (check
 DCS-7050SX3 running EOS 4.33.0F exactly (glibc 2.34 on both), since the
 switch itself has no compiler and no internet egress.
 
+## The build container
+
+`scripts/package-swix.sh` expects a long-running container named
+`miapd-build` (override with `MIAPD_BUILD_CONTAINER`) with the repo at
+`/workspace/miapd` and the SDK directory described above at
+`/workspace/eos_sdk_dir`:
+
+```
+podman run -d --name miapd-build \
+  -v /path/to/miapd:/workspace/miapd \
+  -v /path/to/eos_sdk_dir:/workspace/eos_sdk_dir:ro \
+  almalinux:9.3 sleep infinity
+podman exec miapd-build dnf install -y gcc-c++ make rpm-build zip
+podman exec miapd-build sh -c \
+  'curl -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable'
+```
+
+The packaging script installs `rpm-build`/`zip` itself if missing; the
+C++ toolchain and Rust must be set up once as above.
+
 ## `SdkBackend` and re-testing
 
 `miapd-eos`'s `SdkBackend` — the real `EosControl` implementation for
 addressing/status — is fully implemented and validated end to end on
-real hardware (`crates/hw-smoke/src/sdkbackend_smoke.rs`), using the
-`AgentHandle` + `spawn_blocking` pattern from `bridge-smoke`.
+real hardware, using the `AgentHandle` + `spawn_blocking` pattern this
+crate's bridge was proven with.
 
 Its module doc also records a debugging story worth reading before
 touching this code again: a long on-hardware investigation initially
@@ -104,8 +123,7 @@ session. **Lesson: when an on-hardware test misbehaves in a way that
 "shouldn't be possible," rule out stale state on reused switch config
 before concluding the code is at fault.**
 
-Re-run the on-switch smoke tests (`bridge-smoke`, `sdkbackend-smoke`,
-`eoscontrol-smoke`) whenever `shim.h`/`shim.cc` or the backends change
-non-trivially — the container + real switch loop is fast (a few minutes
-end to end) and cheap to repeat. Use a freshly created scratch interface
-per test session.
+Re-validate on a real switch whenever `shim.h`/`shim.cc` or the backends
+change non-trivially — the container + real switch loop is fast (a few
+minutes end to end) and cheap to repeat. Use a freshly created scratch
+interface per test session.
