@@ -73,8 +73,12 @@ mod ffi {
         fn new_agent(name: &str) -> UniquePtr<Agent>;
 
         /// Enter the SDK's blocking `agent_main_loop`. Run this on its own
-        /// dedicated thread (design brief §6).
-        fn run(self: Pin<&mut Agent>);
+        /// dedicated thread (design brief §6). `args` should be this
+        /// process's own `argc`/`argv` (e.g. `std::env::args().collect()`)
+        /// — the SDK's `main_loop` asserts on an empty argv internally
+        /// (confirmed the hard way during Phase 0: `main_loop(0, nullptr)`
+        /// aborts with SIGABRT inside `eos::sdk::SdkImpl::main_loop`).
+        fn run(self: Pin<&mut Agent>, args: Vec<String>);
         fn stop(self: Pin<&mut Agent>);
 
         /// Read a `daemon <name>` agent-option.
@@ -97,3 +101,13 @@ mod ffi {
 }
 
 pub use ffi::{Agent, new_agent};
+
+// SAFETY: every `Agent` method but `run()` takes an `eos::sdk_scoped_lock`
+// in its C++ implementation (cpp/shim.cc) — the SDK's own documented
+// mechanism (eos/sdk.h) for safely calling into manager objects from a
+// thread other than the one running `main_loop`. `run()` itself must only
+// ever be invoked from the single dedicated thread that owns it; callers
+// are responsible for that invariant (see phase0-smoke's `AgentHandle` for
+// the pattern).
+unsafe impl Send for Agent {}
+unsafe impl Sync for Agent {}

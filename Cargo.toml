@@ -6,6 +6,7 @@ members = [
     "crates/miapd-dhcp",
     "crates/miapd-eos",
     "crates/miapd-eos-sys",
+    "crates/phase0-smoke",
 ]
 
 [workspace.package]

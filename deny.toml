@@ -37,6 +37,10 @@ name = "miapd-eos"
 allow = ["GPL-3.0-or-later"]
 name = "miapd-eos-sys"
 
+[[licenses.exceptions]]
+allow = ["GPL-3.0-or-later"]
+name = "phase0-smoke"
+
 [bans]
 multiple-versions = "warn"
 # "deny" would also flag this workspace's own path dependencies between

@@ -1,7 +1,5 @@
-// See shim.h for the "unverified against real SDK headers" disclaimer —
-// every SDK call below is a best-effort guess at the documented API and
-// carries a `TODO(phase0)` where the exact signature needs confirming
-// on real hardware before this is trusted.
+// Verified against the real EosSdk v2.23.1 headers during Phase 0 — see
+// shim.h for what changed from the pre-Phase-0 draft and why.
 
 #include "miapd-eos-sys/cpp/shim.h"
 
@@ -13,9 +11,10 @@ namespace {
 
 // One eos::sdk instance per process (design brief §5: "Be a single
 // process"). Function-local static so it's constructed lazily on first
-// use and lives for the process lifetime.
-eos::sdk & global_sdk() {
-  static eos::sdk instance;
+// use (with the agent name only known at that point) and lives for the
+// process lifetime.
+eos::sdk & global_sdk(std::string const & name) {
+  static eos::sdk instance(name);
   return instance;
 }
 
@@ -25,46 +24,47 @@ std::string to_std_string(rust::Str s) {
 
 }  // namespace
 
-Agent::Agent(eos::sdk * sdk, std::string const & name)
-    : eos::agent_handler(sdk->get_agent_mgr()),
-      sdk_(sdk),
-      agent_mgr_(sdk->get_agent_mgr()),
-      ip_intf_mgr_(sdk->get_ip_intf_mgr()) {
-  (void)name;  // TODO(phase0): confirm how/whether the agent name is
-               // registered here vs. supplied via argv to main_loop.
-}
+Agent::Agent(eos::sdk * sdk)
+    : eos::agent_handler(sdk->get_agent_mgr()), sdk_(sdk), ip_intf_mgr_(sdk->get_ip_intf_mgr()) {}
 
-void Agent::run() {
-  // TODO(phase0): confirm the exact entry point. Design brief §3 names
-  // `agent_main_loop` as the blocking event-loop call; some SDK versions
-  // expose this as `eos::sdk::main_loop(name, argc, argv)`, others via a
-  // free function. Whichever it is, this must run on its own dedicated
-  // thread (§6) — SDK manager objects are not thread-safe, so no other
-  // Agent method may be called concurrently with this.
-  sdk_->main_loop("miapd", 0, nullptr);
+void Agent::run(rust::Vec<rust::String> args) {
+  // Blocking: "will not return unless the agent is disabled or it
+  // explicitly calls the agent_mgr's exit()" (eos/sdk.h).
+  //
+  // main_loop asserts internally on an empty/null argv — confirmed
+  // during Phase 0 (passing (0, nullptr) aborts inside
+  // eos::sdk::SdkImpl::main_loop with SIGABRT) — so build a real argv
+  // from this process's own args instead.
+  std::vector<std::string> owned;
+  owned.reserve(args.size());
+  for (auto const & arg : args) {
+    owned.push_back(to_std_string(arg));
+  }
+  std::vector<char *> argv;
+  argv.reserve(owned.size());
+  for (auto & arg : owned) {
+    argv.push_back(arg.data());
+  }
+  sdk_->main_loop(static_cast<int>(argv.size()), argv.data());
 }
 
 void Agent::stop() {
-  // TODO(phase0): confirm whether the SDK exposes an explicit main-loop
-  // teardown, or whether `on_agent_enabled(false)` plus process exit is
-  // the intended shutdown path.
+  eos::sdk_scoped_lock lock;
+  get_agent_mgr()->exit();
 }
 
 rust::String Agent::agent_option(rust::Str name) const {
-  // TODO(phase0): confirm `agent_mgr::agent_option(name)` signature/return
-  // (design brief §3).
-  return rust::String(agent_mgr_->agent_option(to_std_string(name)));
+  eos::sdk_scoped_lock lock;
+  return rust::String(get_agent_mgr()->agent_option(to_std_string(name)));
 }
 
 void Agent::status_set(rust::Str key, rust::Str value) {
-  // TODO(phase0): confirm `agent_mgr::status_set(key, value)` signature.
-  agent_mgr_->status_set(to_std_string(key), to_std_string(value));
+  eos::sdk_scoped_lock lock;
+  get_agent_mgr()->status_set(to_std_string(key), to_std_string(value));
 }
 
 bool Agent::ip_addr_add(rust::Str intf_name, rust::Str addr, std::uint8_t prefix_len) {
-  // TODO(phase0): confirm eos::intf_id_t / eos::ip_addr_mask_t
-  // construction from a name string and an IPv6 address + prefix length
-  // (design brief §3's `ip_intf_mgr.ip_addr_add`).
+  eos::sdk_scoped_lock lock;
   eos::intf_id_t intf(to_std_string(intf_name));
   eos::ip_addr_t ip(to_std_string(addr));
   eos::ip_addr_mask_t mask(ip, prefix_len);
@@ -73,6 +73,7 @@ bool Agent::ip_addr_add(rust::Str intf_name, rust::Str addr, std::uint8_t prefix
 }
 
 bool Agent::ip_addr_del(rust::Str intf_name, rust::Str addr, std::uint8_t prefix_len) {
+  eos::sdk_scoped_lock lock;
   eos::intf_id_t intf(to_std_string(intf_name));
   eos::ip_addr_t ip(to_std_string(addr));
   eos::ip_addr_mask_t mask(ip, prefix_len);
@@ -81,13 +82,14 @@ bool Agent::ip_addr_del(rust::Str intf_name, rust::Str addr, std::uint8_t prefix
 }
 
 rust::Vec<rust::String> Agent::ip_addrs(rust::Str intf_name) const {
-  // TODO(phase0): confirm `ip_intf_mgr::ip_addrs(intf)` return type
-  // (design brief §3 names it as the read path) and how to format each
-  // entry back into "<addr>/<prefix_len>".
+  eos::sdk_scoped_lock lock;
   eos::intf_id_t intf(to_std_string(intf_name));
   rust::Vec<rust::String> result;
   for (auto const & mask : ip_intf_mgr_->ip_addrs(intf)) {
-    result.push_back(rust::String(mask.to_string()));
+    // Build "<addr>/<prefix_len>" ourselves rather than relying on
+    // ip_addr_mask_t::to_string(), whose IPv4 form uses a hex netmask
+    // (see eos/types/ip.h) — not the format our Rust side expects.
+    result.push_back(rust::String(mask.addr().to_string() + "/" + std::to_string(mask.mask_length())));
   }
   return result;
 }
@@ -105,7 +107,7 @@ void Agent::on_agent_option(std::string const & name, std::string const & value)
 }
 
 std::unique_ptr<Agent> new_agent(rust::Str name) {
-  return std::make_unique<Agent>(&global_sdk(), to_std_string(name));
+  return std::make_unique<Agent>(&global_sdk(to_std_string(name)));
 }
 
 }  // namespace miapd::shim

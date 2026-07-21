@@ -13,11 +13,16 @@ Full design brief: [`docs/design.md`](docs/design.md).
 
 ## Status
 
-Early scaffold. See the design brief §17 for the phased implementation plan;
-this repo currently targets **Phase 0/1**: hardware-free core domain logic,
-with the EOS SDK bridge stubbed behind a feature flag until it can be
-validated on real hardware (a 7060SX3 running EOS 4.33.0F) — see
-[`crates/miapd-eos-sys/README.md`](crates/miapd-eos-sys/README.md).
+Phase 0/1 done (design brief §17). Core domain logic, the DHCPv6 client, and
+the eAPI backend are hardware-free and fully tested. Phase 0 — de-risking the
+EOS SDK bridge — ran against a real switch (Arista DCS-7050SX3 family, EOS
+4.33.0F, EosSdk 2.23.1) on 2026-07-21: agent registration, `status_set`,
+`ip_addr_add`/`ip_addr_del`, and SWIX packaging all confirmed working end to
+end. See [`crates/miapd-eos-sys/README.md`](crates/miapd-eos-sys/README.md)
+for what was validated and what changed from the pre-Phase-0 design.
+
+Next: build out `miapd-eos`'s `SdkBackend` for real using the pattern
+validated in `crates/phase0-smoke`.
 
 ## Layout
 
@@ -28,6 +33,7 @@ crates/
   miapd-dhcp/      DHCPv6 IA_PD client state machine (RFC 8415, dhcproto)
   miapd-eos/       real EosControl impl: SDK backend + eAPI backend
   miapd-eos-sys/   cxx bridge + C++ shim to the EOS SDK (feature-gated)
+  phase0-smoke/    Phase 0 validation binary (EOS SDK agent + ip_intf_mgr smoke test)
 ```
 
 ## Building
@@ -44,11 +50,16 @@ just test
 just clippy
 ```
 
-On-switch build (compile over SSH on the target 7060SX3, against the
-installed EOS SDK — see design brief §15):
+SDK-enabled build, against the real EOS SDK headers/libs (design brief §15).
+Phase 0 found the target switch has no C++ toolchain and no internet
+egress, so build in an environment whose glibc matches the switch (an
+AlmaLinux 9.3 container matched a DCS-7050SX3 on EOS 4.33.0F exactly) rather
+than on the switch itself — see
+[`crates/miapd-eos-sys/README.md`](crates/miapd-eos-sys/README.md) for the
+full recipe:
 
 ```
-just build-sdk   # requires EOS_SDK_DIR pointing at the on-box SDK headers/libs
+just build-sdk   # requires EOS_SDK_DIR pointing at include/eos + the switch's libeos.so*
 ```
 
 ## License

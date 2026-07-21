@@ -21,5 +21,7 @@ fn main() {
         .compile("miapd-eos-shim");
 
     println!("cargo:rustc-link-search=native={sdk_dir}/lib");
-    println!("cargo:rustc-link-lib=dylib=eossdk");
+    // The runtime library EOS itself ships is `libeos.so` (confirmed via
+    // `rpm -ql EosSdk` on the target switch), not `libeossdk`.
+    println!("cargo:rustc-link-lib=dylib=eos");
 }

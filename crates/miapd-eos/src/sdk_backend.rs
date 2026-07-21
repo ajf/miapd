@@ -1,25 +1,23 @@
 //! The SDK half of `EosControl` (design brief §10): interface addressing
 //! plus agent status/config, via the `miapd-eos-sys` cxx bridge.
 //!
-//! *** ARCHITECTURAL GAP, BLOCKED ON PHASE 0 ***
-//! `miapd-eos-sys::Agent` must only be touched from the OS thread running
-//! the SDK's blocking main loop (design brief §6: "Keep all SDK object
-//! access on the SDK thread"). Events flow out of that thread cleanly
-//! (`AgentEvent` over an `mpsc` channel, already wired in
-//! `miapd-eos-sys`). But calling *into* the agent (`ip_addr_add`,
-//! `status_set`, ...) from this trait's async methods — which run on the
-//! tokio core, not the SDK thread — needs some way to hand a command to
-//! that thread while it's inside the SDK's blocking loop.
+//! *** STUB — Phase 0's blocking question is resolved, this isn't wired up yet ***
+//! Phase 0 (design brief §17), run against real hardware on 2026-07-21,
+//! found the answer to "how do async-core calls reach the agent while
+//! `run()` blocks on its own thread": `eos::sdk_scoped_lock` (eos/sdk.h) is
+//! the SDK's own sanctioned mechanism for calling into manager objects
+//! from a thread other than the one running `main_loop`, and
+//! `miapd-eos-sys`'s shim already takes one in every `Agent` method but
+//! `run()`. `crates/phase0-smoke/src/main.rs` validates the resulting
+//! pattern end to end: a dedicated thread runs `Agent::run()`, while a raw
+//! pointer to the same `Agent` (wrapped in a justified `unsafe impl Send +
+//! Sync`, see `miapd-eos-sys`'s `bridge.rs`) lets other threads call its
+//! other methods safely.
 //!
-//! Plausible mechanisms (an EOS SDK `timeout_handler`/periodic callback
-//! that drains a queue when it fires on the SDK thread; a cooperative,
-//! non-blocking loop-pump entry point instead of a fully blocking one;
-//! something else the real headers expose) can't be distinguished without
-//! them. Guessing here would mean three unverifiable layers stacked on
-//! top of each other (C++ API shape → threading model → command-pump
-//! mechanism) — exactly what design brief §6/§17 Phase 0 exists to avoid.
-//! Once Phase 0 answers this on real hardware, replace the bodies below;
-//! the method signatures already match what `EosControlImpl` needs.
+//! This file still just returns "not yet implemented" — the next step is
+//! porting `phase0-smoke`'s `AgentHandle` pattern here for real, spawning
+//! `Agent::run()` on construction and implementing each method below by
+//! calling through the handle. See `docs/design.md` §6, `crates/miapd-eos-sys/README.md`.
 
 use miapd_core::error::EosError;
 use miapd_core::types::{DownstreamInterface, PrefixLen};

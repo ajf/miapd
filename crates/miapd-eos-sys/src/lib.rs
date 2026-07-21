@@ -6,4 +6,4 @@
 mod bridge;
 
 #[cfg(feature = "sdk")]
-pub use bridge::ffi;
+pub use bridge::{Agent, AgentEvent, install_event_sender, new_agent};

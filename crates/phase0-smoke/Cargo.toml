@@ -1,0 +1,20 @@
+[package]
+name = "phase0-smoke"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Design brief Phase 0 (docs/design.md §6, §17) smoke test: EOS SDK agent registration, option read, status_set, and IPv6 address add/del over the real cxx bridge"
+publish = false
+
+[[bin]]
+name = "phase0-smoke"
+path = "src/main.rs"
+
+[features]
+sdk = ["miapd-eos-sys/sdk"]
+
+[dependencies]
+miapd-eos-sys = { workspace = true }
