@@ -2,9 +2,9 @@
 
 **Name:** `miapd` — the IA_PD that's *Missing In Arista*. Use this everywhere: crate name (`miapd`), binary name, SWIX package name, EOS daemon name (`daemon miapd` in running-config, `show daemon miapd` for status), and syslog identity.
 
-**Status:** Scoping / design brief for implementation by Claude Code.
-**Target hardware:** Arista DCS-7060SX3 (x86-64 control plane), Arista **EOS 4.33.0F (fixed — cannot be upgraded)**.
-**Language:** Rust (2024 edition; requires Rust 1.85+ toolchain), idiomatic.
+**Status:** Implemented and validated on real hardware — see §17 for what's done and what remains. This document stays the contract for requirements and shape; where reality diverged from an assumption, an *[implemented]* note marks it inline.
+**Target hardware:** Arista DCS-7060SX3 (x86-64 control plane), Arista **EOS 4.33.0F (fixed — cannot be upgraded)**. *[implemented: validated on a DCS-7050SX3-48YC12-F — same platform family and x86-64 control plane, EOS 4.33.0F exactly.]*
+**Language:** Rust (2024 edition; requires Rust 1.85+ toolchain), idiomatic. *[implemented: the actual floor is 1.87 (required by `dhcproto` 0.15); `rust-toolchain.toml` pins 1.92.]*
 **License:** GPLv3.
 
 This document is the contract. It captures *what* to build and *how it must be shaped*, plus the platform facts and design decisions already resolved. Where a decision is still open it is flagged **OPEN**. Do not silently deviate from the resolved decisions.
@@ -49,8 +49,8 @@ This is the classic "ISP hands you a /56, you light up your internal subnets fro
 - The EOS SDK **agent model** (`agent_handler` / `agent_mgr`) provides: `on_initialized`, `on_agent_enabled(bool)`, `on_agent_option(name, value)`, `on_agent_rpc`, config read via `agent_option(name)`, status publish via `status_set(key, value)` (surfaced through `show daemon <name>` and eAPI). This is our integration point for lifecycle, config, and status.
 - The EOS SDK **`ip_intf_mgr`** can read and modify interface IP addresses (`ip_addrs`, `ip_addr_add`, `ip_addr_del`, `ip_addrs_is`, plus `ip_addr_merge_mode` to control merge-vs-replace against CLI config). It covers IPv4 and IPv6. It exposes **no** control over Router Advertisements, ND, or address/prefix **lifetimes**.
 - RA / prefix lifetime control lives in the EOS CLI command **`ipv6 nd prefix <prefix> [<valid-lifetime> [<preferred-lifetime>]] [no-autoconfig | no-advertise]`** (defaults: valid 2 592 000 s, preferred 604 800 s). Setting at least one `ipv6 nd prefix` on an interface switches it to advertising only the explicitly listed prefixes. This is reachable via **eAPI** (JSON-RPC), not the SDK.
-- The 7060SX3 control plane is x86-64. We will **compile on the switch over SSH** (user-provided), sidestepping glibc/toolchain-mismatch risk from cross-compiling against EOS's runtime.
-- **EOS version is pinned at 4.33.0F.** The matching EosSdk train is **2.23.x** (published releases bracket it: v2.23.0 ↔ EOS 4.32.1F, v2.23.2 ↔ EOS 4.33.1F; no tagged release for 4.33.0F specifically). Therefore: build against the SDK headers/libs **as found on the switch itself**, verify the installed SDK version during Phase 0 (`show version detail` / SDK stubs on-box), and do not use API surface introduced after 2.23.x. All SDK features this design relies on (agent, ip_intf) long predate 2.23, so this is a build-environment constraint, not a feature risk.
+- The 7060SX3 control plane is x86-64. We will **compile on the switch over SSH** (user-provided), sidestepping glibc/toolchain-mismatch risk from cross-compiling against EOS's runtime. *[implemented differently: the switch turned out to have no C++ toolchain and no internet egress, so builds happen in an AlmaLinux 9.3 container whose glibc (2.34) exactly matches the switch's — the "matching container/chroot" fallback anticipated in §15.]*
+- **EOS version is pinned at 4.33.0F.** The matching EosSdk train is **2.23.x** (published releases bracket it: v2.23.0 ↔ EOS 4.32.1F, v2.23.2 ↔ EOS 4.33.1F; no tagged release for 4.33.0F specifically). Therefore: build against the SDK headers/libs as found on the switch, verify the installed SDK version up front (`show version detail` / SDK stubs on-box), and do not use API surface introduced after 2.23.x. All SDK features this design relies on (agent, ip_intf) long predate 2.23, so this is a build-environment constraint, not a feature risk. *[implemented: the switch reports EosSdk 2.23.1, which does have a matching GitHub tag (`v2.23.1`) — headers come from that tag, and the link target is the switch's own `/usr/lib64/libeos.so.2.23.1` copied off-box.]*
 
 ---
 
@@ -100,7 +100,7 @@ The SDK is C++. Approach:
 - Write a **minimal C++ shim** exposing only the SDK surface we need (agent registration/lifecycle, option reads, `status_set`, and `ip_intf_mgr` add/del/read for IPv6 addresses). Bridge it to Rust with the **`cxx`** crate (preferred — safe, idiomatic, generates the FFI both ways) or hand-rolled `extern "C"` + `bindgen` if `cxx` proves awkward against the SDK's manager/handler pattern.
 - The SDK's event loop is callback-driven (`agent_main_loop`). Decide the threading model early: run the SDK loop on its own thread and bridge events to the tokio world via channels, OR drive everything from the SDK loop and use a current-thread tokio runtime. **Recommendation:** SDK loop on a dedicated thread; forward `on_agent_option` / `on_agent_enabled` / reconnect events into an `mpsc` channel the async core consumes. Keep all SDK object access on the SDK thread (SDK managers are not thread-safe).
 
-**PHASE 0 — de-risk before writing the daemon (explicit user instruction):** Build and run a *tiny* binary on the switch that: links the shim, registers a trivial agent, reads one agent-option, publishes one `status_set` value visible in `show daemon`, and adds+removes one IPv6 address on a scratch interface via `ip_intf_mgr`. Do **not** proceed to the full daemon until this compiles and runs on the 7060SX3. This validates the toolchain, the C++/Rust bridge, the SWIX packaging, and the SDK linkage in one shot — the four things most likely to force a rewrite if discovered late.
+**De-risk before writing the daemon (explicit user instruction):** Build and run a *tiny* binary on the switch that: links the shim, registers a trivial agent, reads one agent-option, publishes one `status_set` value visible in `show daemon`, and adds+removes one IPv6 address on a scratch interface via `ip_intf_mgr`. Do **not** proceed to the full daemon until this compiles and runs on the target switch. This validates the toolchain, the C++/Rust bridge, the SWIX packaging, and the SDK linkage in one shot — the four things most likely to force a rewrite if discovered late. *[implemented: this is `bridge-smoke` in `crates/hw-smoke`, and it ran clean on real hardware — see `crates/miapd-eos-sys/README.md` for the findings it surfaced.]*
 
 ---
 
@@ -231,8 +231,8 @@ All proposed dependencies are GPLv3-compatible (permissive or MIT/Apache-2.0, wh
 
 ## 15. Build & packaging
 
-- **Compile on the switch over SSH** (user-provided access) to guarantee glibc/toolchain match with EOS's runtime. Install a Rust toolchain in the on-switch build environment (or a matching container/chroot the user can point at). Confirm the C++ shim compiles with the switch's toolchain against the installed SDK headers/libs.
-- Package as a **SWIX** extension (RPM inside SWIX) that drops the binary and registers the daemon. Provide the `daemon` config snippet in the docs.
+- **Compile on the switch over SSH** (user-provided access) to guarantee glibc/toolchain match with EOS's runtime. Install a Rust toolchain in the on-switch build environment (or a matching container/chroot the user can point at). Confirm the C++ shim compiles with the switch's toolchain against the installed SDK headers/libs. *[implemented: the switch has no compiler and no internet egress, so the container/chroot fallback is the real path — an AlmaLinux 9.3 container matching the switch's glibc (2.34), with EosSdk headers from the matching GitHub tag and the switch's own `libeos.so` as the link target. See `crates/miapd-eos-sys/README.md`.]*
+- Package as a **SWIX** extension (RPM inside SWIX) that drops the binary and registers the daemon. Provide the `daemon` config snippet in the docs. *[implemented for the smoke binary via the on-switch `/usr/bin/swix create` tool; the daemon's own packaging scripts are still placeholders.]*
 - Provide a `justfile`/`Makefile` (or cargo-xtask) for: build, clippy, test, package-swix, deploy-over-ssh, tail-logs.
 
 ---
@@ -248,31 +248,36 @@ All proposed dependencies are GPLv3-compatible (permissive or MIT/Apache-2.0, wh
   - `LeaseStore` against `:memory:` sqlite: persistence round-trips and restart-resume of in-flight migrations.
 - **Golden packet tests:** encode our SOLICIT/REQUEST/RENEW with `dhcproto` and assert byte-level structure (IA_PD present, IA_NA absent, ORO/DUID correct).
 - **Integration harness (optional, hardware-free):** a local mock DHCPv6 server (a test-only responder) exercising the real UDP path over loopback with multicast disabled — validates socket/transport wiring without a server on the wire.
-- **On-switch, controlled:** Phase-0 smoke binary (§6). Then the full daemon tested against a **lab/mock DHCPv6-PD server** (e.g. a local `kea`/`dnsmasq`/`wide-dhcpv6` instance on a directly connected port) — **never** the Comcast uplink. Verify address assignment, RA/`ipv6 nd prefix` state via `show`, and a manual prefix-change migration.
+- **On-switch, controlled:** the smoke binaries in `crates/hw-smoke` (§6). Then the full daemon tested against a **lab/mock DHCPv6-PD server** (e.g. a local `kea`/`dnsmasq`/`wide-dhcpv6` instance on a directly connected port) — **never** the Comcast uplink. Verify address assignment, RA/`ipv6 nd prefix` state via `show`, and a manual prefix-change migration. *[implemented: EOS ships `kea-dhcp6` on-box, so the lab ran Kea on a scratch SVI with the client on the same interface (local multicast loop, zero cabling) — the full lifecycle including renewals, restart-resume, prefix-change migration, and expiry/recovery was observed live.]*
 
 Every non-trivial task should end with the clippy/fmt/test gate green.
 
 ---
 
-## 17. Suggested implementation phases
+## 17. Implementation status
 
-0. **De-risk bridge (blocking):** C++ shim + `cxx`, tiny agent binary on the 7060SX3 — read an option, publish status, add/del one IPv6 address, package as SWIX, run. Confirm before proceeding.
-1. **Core domain, no hardware:** types, `PrefixPlanner`, `LeaseStore`, `EosControl` trait + mock, full unit + golden-packet tests.
-2. **DHCPv6 client:** state machine over `dhcproto` + mock transport; timers, renew/rebind, StatusCode handling.
-3. **Real `EosControl`:** SDK backend (interface addressing, agent config/status via shim) + eAPI backend (`ipv6 nd prefix`, reconciliation reads).
-4. **Migration + reconciliation:** graceful prefix-change deprecation/withdrawal; startup reconcile; restart-resume.
-5. **Packaging + on-switch test** against a lab DHCPv6-PD server (not the ISP); observe RA behaviour and migration.
-6. **Hardening:** clippy/fmt/`cargo deny` clean, docs, config validation UX via `status_set`.
+*(This section originally proposed a sequenced implementation plan; the sequencing is retired now that the work it ordered is done, and the section records status instead.)*
+
+**Done and validated on real hardware** (Arista DCS-7050SX3-48YC12-F, EOS 4.33.0F, EosSdk 2.23.1):
+
+- **SDK bridge de-risk:** C++ shim + `cxx`, exercised end to end by `bridge-smoke` (`crates/hw-smoke`) — agent registration, option read, `status_set`, IPv6 address add/del via `ip_intf_mgr`, and SWIX packaging via the on-switch `swix` tool.
+- **Core domain, no hardware:** types, `PrefixPlanner`, `LeaseStore` (sqlite + mock), `EosControl` trait + mock, unit + golden-packet tests.
+- **DHCPv6 client:** IA_PD state machine over `dhcproto` + mock transport; RFC 8415 §15 timers, renew/rebind, StatusCode handling, multi-IAPrefix Replies (§18.2.10.1 migration shape).
+- **Real `EosControl`:** SDK backend (addressing/status via the shim, with Sysdb watch-event confirmation) + eAPI backend (`ipv6 nd prefix` writes and typed readback over the local unix socket — which required HTTP/1.0 framing against the nginx-fronted endpoint).
+- **Migration + reconciliation:** graceful prefix-change deprecation/withdrawal, startup reconcile, and restart-resume — all observed live against an on-box Kea lab server (§16), including server-death expiry and re-acquisition.
+- **Hardening:** clippy/fmt/`cargo deny` gates green in both feature flavors.
+
+**Remaining:** SWIX packaging/deploy scripting for the daemon proper (`scripts/` are placeholders), runtime re-plan on agent-option changes, `status_set` publication of daemon state (§12), and the `ip_addr_merge_mode` policy decision (§18).
 
 ---
 
 ## 18. Open questions for the implementer / user
 
-- **Rapid Commit:** send 2-message (Solicit+RC → Reply) or stick to 4-message exchange? Default: 4-message, no RC.
-- **Multiple upstreams / multiple IA_PDs:** current scope is one upstream, one IA_PD. Confirm that's sufficient.
-- **T1/T2 = 0 (server lets client choose):** confirm preferred renew behaviour (default: derive sensible T1/T2 from preferred-lifetime per RFC 8415 guidance).
-- **`ip_addr_merge_mode`:** confirm the daemon should *own* the downstream interface addresses (replace) vs. merge with any CLI-configured addresses. Default: the daemon owns addresses on configured downstreams.
-- **Deprecation lifetimes:** exact low values advertised during migration (e.g. preferred 0, valid = min(remaining, `max-drain-seconds`)). Confirm bounds.
+- **Rapid Commit:** send 2-message (Solicit+RC → Reply) or stick to 4-message exchange? Default: 4-message, no RC. *[status: 4-message implemented; the `rapid-commit` option is parsed but RC is not sent — enabling it would be new work.]*
+- **Multiple upstreams / multiple IA_PDs:** current scope is one upstream, one IA_PD. Confirm that's sufficient. *[status: single upstream/IA_PD implemented, per scope.]*
+- **T1/T2 = 0 (server lets client choose):** confirm preferred renew behaviour (default: derive sensible T1/T2 from preferred-lifetime per RFC 8415 guidance). *[status: implemented as T1 = 0.5 × preferred, T2 = 0.8 × preferred.]*
+- **`ip_addr_merge_mode`:** confirm the daemon should *own* the downstream interface addresses (replace) vs. merge with any CLI-configured addresses. Default: the daemon owns addresses on configured downstreams. *[status: still **OPEN** — the knob is exposed (`SdkBackend::{merge_mode, set_merge_mode}`) but the daemon leaves EOS's default (replace-style arbitration by source priority); decide before managing downstreams that also carry CLI address config.]*
+- **Deprecation lifetimes:** exact low values advertised during migration (e.g. preferred 0, valid = min(remaining, `max-drain-seconds`)). Confirm bounds. *[status: implemented as preferred 0, valid = `max-drain-seconds` flat; the min-with-remaining refinement is not applied.]*
 
 ---
 

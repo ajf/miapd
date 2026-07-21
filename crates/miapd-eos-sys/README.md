@@ -5,33 +5,34 @@
 EOS SDK's C++ API; everything above it (`miapd-eos`, `miapd-core`) sees
 only the plain Rust surface in `src/bridge.rs`.
 
-## Status: Phase 0 complete, validated on real hardware (2026-07-21)
+## Status: validated on real hardware
 
-Phase 0 (design brief §17) ran against a real switch (Arista DCS-7050SX3
-family, EOS 4.33.0F, EosSdk 2.23.1) over SSH. All five steps passed:
+The shim ran against a real switch (Arista DCS-7050SX3 family, EOS
+4.33.0F, EosSdk 2.23.1) over SSH, via the `bridge-smoke` binary in
+`crates/hw-smoke`:
 
 1. **SDK version confirmed**: `show version detail` → EosSdk 2.23.1 —
    exactly matching a tagged release at github.com/aristanetworks/EosSdk
-   (`v2.23.1`), which is what `cpp/shim.h`/`cpp/shim.cc` are now written
-   and verified against (BSD-3-Clause, matches the SDK's own license).
+   (`v2.23.1`), which is what `cpp/shim.h`/`cpp/shim.cc` are written and
+   verified against (BSD-3-Clause, matches the SDK's own license).
 2. **`cpp/shim.cc` compiles and links** against the real headers and the
    switch's own `/usr/lib64/libeos.so.2.23.1`, built in an AlmaLinux 9.3
    container matching the switch's glibc (2.34 on both) — the switch
    itself has no C++ toolchain or internet egress, so on-switch
-   compilation (the brief's first preference) wasn't available; this
-   container is the "matching container/chroot" fallback the brief
-   anticipated (§15).
-3. **Agent registration, `agent_option`, `status_set`** confirmed via
-   `crates/phase0-smoke`, visible in `show daemon phase0smoke`.
+   compilation (the design brief's first preference, §15) wasn't
+   available; this container is the "matching container/chroot" fallback
+   the brief anticipated.
+3. **Agent registration, `agent_option`, `status_set`** confirmed live,
+   visible in `show daemon bridgesmoke`.
 4. **`ip_addr_add`/`ip_addr_del`** confirmed by reading back
    `ip_intf_mgr::ip_addrs()` and independently via `show ipv6 interface`
-   on a scratch `Loopback999` (never touched a real physical interface).
-5. **SWIX packaging**: built an RPM, packaged it with the switch's own
-   `/usr/bin/swix create`, installed via `copy ... extension:` /
-   `extension <name>.swix`, and re-ran the smoke test from the
-   RPM-installed `/usr/bin/phase0smoke` — same clean result.
+   on a scratch loopback (never a real physical interface).
+5. **SWIX packaging**: an RPM built off-box, packaged with the switch's
+   own `/usr/bin/swix create`, installed via `copy ... extension:` /
+   `extension <name>.swix`, and re-run from the RPM-installed path —
+   same clean result.
 
-### What changed from the pre-Phase-0 draft
+### On-hardware findings baked into this crate
 
 - `eos::sdk` has an explicit-name constructor (`sdk(std::string const &
   name)`); the agent's identity comes from *that*, not a constructor
@@ -40,31 +41,32 @@ family, EOS 4.33.0F, EosSdk 2.23.1) over SSH. All five steps passed:
   pointer needed.
 - `main_loop` lives on `eos::sdk`, not the handler, and **asserts on an
   empty/null argv** — `main_loop(0, nullptr)` reliably aborts with
-  SIGABRT inside `eos::sdk::SdkImpl::main_loop`. Found this the hard way
-  via a crash dump on the switch; fixed by threading the process's real
+  SIGABRT inside `eos::sdk::SdkImpl::main_loop`. Found via a crash dump
+  on the switch; fixed by threading the process's real
   `std::env::args()` through the bridge into `main_loop(argc, argv)`.
 - `eos::sdk_scoped_lock` (documented in `eos/sdk.h`) is the SDK's own
   sanctioned mechanism for calling into manager objects from a thread
-  other than the one running `main_loop` — this is what resolved the
-  cross-thread dispatch question the original design left open. Every
-  `Agent` method but `run()` takes one internally.
+  other than the one running `main_loop`. Every `Agent` method but
+  `run()` takes one internally.
+- Manager methods called **before `on_initialized` fires silently
+  no-op** rather than erroring — always wait for the event (as
+  `SdkBackend::new` does) before touching `agent_mgr`/`ip_intf_mgr`.
+- Overriding `on_agent_enabled` replaces the SDK's default
+  implementation, which normally signals shutdown completion — the shim
+  therefore calls `agent_shutdown_complete_is(true)` itself on disable,
+  without which `daemon <name> / shutdown` hangs forever in
+  "shutting down".
 - The runtime library is `libeos.so` (confirmed via `rpm -ql EosSdk` on
-  the switch), not `libeossdk` as originally assumed in `build.rs`.
-- **EOS SDK binary filenames cannot contain dashes** — `phase0-smoke`
-  failed registration ("EosSdk binary names cannot contain dashes");
-  renaming the deployed file to `phase0smoke` fixed it. `miapd`'s own
-  binary name has no dash, so this doesn't affect the real daemon, but
-  it's a real constraint worth remembering for any future tooling names.
+  the switch), not `libeossdk`.
+- **EOS SDK binary filenames cannot contain dashes** — registration
+  fails with "EosSdk binary names cannot contain dashes". Deployed
+  binaries need dash-free names (`miapd` itself is fine).
 - A daemon left `no shutdown` gets restarted by ProcMgr if the process
-  exits on its own — expected behavior (see `agent_mgr::exit()`'s docs),
-  but easy to trip over when a one-shot test process calls `stop()` and
-  returns instead of idling.
-
-See `crates/phase0-smoke/src/main.rs` for the validated pattern this all
-adds up to: a dedicated OS thread runs `Agent::run()`, and other threads
-touch the same `Agent` through a raw pointer wrapped in a justified
-`unsafe impl Send + Sync` (see `bridge.rs`), each call taking the SDK's
-own scoped lock.
+  exits on its own — expected behavior, but easy to trip over when a
+  one-shot test process exits instead of idling.
+- SDK-installed addresses **survive the agent's death** (Sysdb retains
+  the agent's config), and re-adding is cleanly idempotent — which is
+  why the daemon's startup reconciliation matters.
 
 ## The `sdk` feature
 
@@ -83,34 +85,27 @@ EOS_SDK_DIR=/path/to/eos_sdk_dir cargo build -p miapd-eos-sys --features sdk
 
 Compile in an environment whose glibc matches the target switch's (check
 `ldd --version` on both) — an AlmaLinux 9.3 container matched a
-DCS-7050SX3 running EOS 4.33.0F exactly (glibc 2.34 on both) during
-Phase 0, since the switch itself has no compiler and no internet egress.
+DCS-7050SX3 running EOS 4.33.0F exactly (glibc 2.34 on both), since the
+switch itself has no compiler and no internet egress.
 
-## `SdkBackend` (2026-07-21)
+## `SdkBackend` and re-testing
 
 `miapd-eos`'s `SdkBackend` — the real `EosControl` implementation for
-addressing/status — is now fully implemented and validated end to end on
-real hardware (`crates/phase0-smoke/src/sdkbackend_smoke.rs`), using the
-`AgentHandle` + `spawn_blocking` pattern from `phase0-smoke`. Porting it
-surfaced two more real bugs (see `sdk_backend.rs`'s module doc for the
-fixes): `SdkBackend::new` must wait for `on_initialized` before returning,
-and `Agent::on_agent_enabled` must call `agent_shutdown_complete_is(true)`
-itself, since overriding that virtual method replaces the SDK's default
-implementation (without it, `daemon <name> / shutdown` hangs forever).
+addressing/status — is fully implemented and validated end to end on
+real hardware (`crates/hw-smoke/src/sdkbackend_smoke.rs`), using the
+`AgentHandle` + `spawn_blocking` pattern from `bridge-smoke`.
 
-That module doc also has a debugging story worth reading before touching
-this code again: a long real-hardware investigation initially pointed at
-an apparent EOS SDK thread-affinity requirement, which turned out to be a
-red herring — the actual cause was a scratch test interface accumulating
-stale state after ~10 rapid reconfigurations in one session. **Lesson:
-when a real-hardware test misbehaves in a way that "shouldn't be
-possible," rule out stale state on whatever switch config is being reused
-across iterations before concluding the code is at fault.**
+Its module doc also records a debugging story worth reading before
+touching this code again: a long on-hardware investigation initially
+pointed at an apparent EOS SDK thread-affinity requirement, which turned
+out to be a red herring — the actual cause was a scratch test interface
+accumulating stale state after many rapid reconfigurations in one
+session. **Lesson: when an on-hardware test misbehaves in a way that
+"shouldn't be possible," rule out stale state on reused switch config
+before concluding the code is at fault.**
 
-## Re-running smoke tests
-
-Re-run the on-switch smoke test whenever `shim.h`/`shim.cc` (or
-`sdk_backend.rs`) change non-trivially — the container + real switch loop
-used here is fast (a few minutes end to end) and cheap to repeat. Use a
-freshly created scratch interface per test session rather than reusing
-one across many iterations (see the lesson above).
+Re-run the on-switch smoke tests (`bridge-smoke`, `sdkbackend-smoke`,
+`eoscontrol-smoke`) whenever `shim.h`/`shim.cc` or the backends change
+non-trivially — the container + real switch loop is fast (a few minutes
+end to end) and cheap to repeat. Use a freshly created scratch interface
+per test session.
