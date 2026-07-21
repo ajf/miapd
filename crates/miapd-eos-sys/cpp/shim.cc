@@ -100,6 +100,18 @@ void Agent::on_initialized() {
 
 void Agent::on_agent_enabled(bool enabled) {
   miapd::shim::on_agent_enabled(enabled);
+  if (!enabled) {
+    // eos/agent.h: overriding on_agent_enabled replaces the *default*
+    // implementation, which "will immediately call the agent_mgr's
+    // agent_shutdown_complete_is(true) method when it has been
+    // disabled" — without this, ProcMgr waits forever for a completion
+    // signal that never comes and `daemon <name> / shutdown` hangs
+    // (confirmed the hard way on real hardware: a disabled agent stuck
+    // indefinitely in "shutting down"). No cleanup of our own needed
+    // beyond what already happens when the process exits, so just
+    // restore the default behavior explicitly.
+    get_agent_mgr()->agent_shutdown_complete_is(true);
+  }
 }
 
 void Agent::on_agent_option(std::string const & name, std::string const & value) {

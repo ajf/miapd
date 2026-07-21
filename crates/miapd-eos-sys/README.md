@@ -86,11 +86,31 @@ Compile in an environment whose glibc matches the target switch's (check
 DCS-7050SX3 running EOS 4.33.0F exactly (glibc 2.34 on both) during
 Phase 0, since the switch itself has no compiler and no internet egress.
 
-## Next steps now that Phase 0 is green
+## `SdkBackend` (2026-07-21)
 
-- Build out `miapd-eos`'s `SdkBackend` for real (it's currently a
-  skeleton returning "not yet implemented" errors) using the
-  `AgentHandle` pattern validated in `crates/phase0-smoke`.
-- Re-run the on-switch smoke test whenever `shim.h`/`shim.cc` change
-  non-trivially — the container + real switch loop used here is fast
-  (a few minutes end to end) and cheap to repeat.
+`miapd-eos`'s `SdkBackend` — the real `EosControl` implementation for
+addressing/status — is now fully implemented and validated end to end on
+real hardware (`crates/phase0-smoke/src/sdkbackend_smoke.rs`), using the
+`AgentHandle` + `spawn_blocking` pattern from `phase0-smoke`. Porting it
+surfaced two more real bugs (see `sdk_backend.rs`'s module doc for the
+fixes): `SdkBackend::new` must wait for `on_initialized` before returning,
+and `Agent::on_agent_enabled` must call `agent_shutdown_complete_is(true)`
+itself, since overriding that virtual method replaces the SDK's default
+implementation (without it, `daemon <name> / shutdown` hangs forever).
+
+That module doc also has a debugging story worth reading before touching
+this code again: a long real-hardware investigation initially pointed at
+an apparent EOS SDK thread-affinity requirement, which turned out to be a
+red herring — the actual cause was a scratch test interface accumulating
+stale state after ~10 rapid reconfigurations in one session. **Lesson:
+when a real-hardware test misbehaves in a way that "shouldn't be
+possible," rule out stale state on whatever switch config is being reused
+across iterations before concluding the code is at fault.**
+
+## Re-running smoke tests
+
+Re-run the on-switch smoke test whenever `shim.h`/`shim.cc` (or
+`sdk_backend.rs`) change non-trivially — the container + real switch loop
+used here is fast (a few minutes end to end) and cheap to repeat. Use a
+freshly created scratch interface per test session rather than reusing
+one across many iterations (see the lesson above).

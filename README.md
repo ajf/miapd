@@ -21,8 +21,11 @@ EOS SDK bridge — ran against a real switch (Arista DCS-7050SX3 family, EOS
 end. See [`crates/miapd-eos-sys/README.md`](crates/miapd-eos-sys/README.md)
 for what was validated and what changed from the pre-Phase-0 design.
 
-Next: build out `miapd-eos`'s `SdkBackend` for real using the pattern
-validated in `crates/phase0-smoke`.
+`miapd-eos`'s `SdkBackend` (the real `EosControl` addressing/status
+implementation) is now fully implemented and validated on real hardware
+too — see `crates/miapd-eos-sys/README.md` for the two real bugs that
+porting it surfaced, plus a debugging-lessons note worth reading before
+touching that code.
 
 ## Layout
 

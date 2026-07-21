@@ -13,8 +13,16 @@ publish = false
 name = "phase0-smoke"
 path = "src/main.rs"
 
+[[bin]]
+name = "sdkbackend-smoke"
+path = "src/sdkbackend_smoke.rs"
+
 [features]
-sdk = ["miapd-eos-sys/sdk"]
+sdk = ["miapd-eos-sys/sdk", "miapd-eos/sdk"]
 
 [dependencies]
 miapd-eos-sys = { workspace = true }
+miapd-core = { workspace = true }
+miapd-eos = { workspace = true }
+tokio = { workspace = true }
+tracing-subscriber = { workspace = true }

@@ -9,7 +9,7 @@ repository.workspace = true
 description = "miapd real EosControl impl: SDK backend + eAPI backend"
 
 [features]
-sdk = ["miapd-eos-sys/sdk"]
+sdk = ["miapd-eos-sys/sdk", "dep:cxx"]
 
 [dependencies]
 miapd-core = { workspace = true }
@@ -21,6 +21,7 @@ ipnet = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 async-trait = { workspace = true }
+cxx = { workspace = true, optional = true }
 
 [dev-dependencies]
 rand = { workspace = true }

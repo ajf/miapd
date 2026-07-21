@@ -1,77 +1,251 @@
 //! The SDK half of `EosControl` (design brief §10): interface addressing
 //! plus agent status/config, via the `miapd-eos-sys` cxx bridge.
 //!
-//! *** STUB — Phase 0's blocking question is resolved, this isn't wired up yet ***
-//! Phase 0 (design brief §17), run against real hardware on 2026-07-21,
-//! found the answer to "how do async-core calls reach the agent while
-//! `run()` blocks on its own thread": `eos::sdk_scoped_lock` (eos/sdk.h) is
-//! the SDK's own sanctioned mechanism for calling into manager objects
-//! from a thread other than the one running `main_loop`, and
-//! `miapd-eos-sys`'s shim already takes one in every `Agent` method but
-//! `run()`. `crates/phase0-smoke/src/main.rs` validates the resulting
-//! pattern end to end: a dedicated thread runs `Agent::run()`, while a raw
-//! pointer to the same `Agent` (wrapped in a justified `unsafe impl Send +
-//! Sync`, see `miapd-eos-sys`'s `bridge.rs`) lets other threads call its
-//! other methods safely.
+//! Validated end-to-end on real hardware during Phase 0 (design brief
+//! §17, 2026-07-21 — see `crates/miapd-eos-sys/README.md` and
+//! `crates/phase0-smoke`). Ports the `AgentHandle` pattern validated
+//! there: a dedicated OS thread runs `Agent::run()` (the SDK's blocking
+//! main loop) while every other call goes through
+//! `tokio::task::spawn_blocking`, `.await`ed before returning, so the
+//! raw pointer inside never outlives the `Agent` it points into (the
+//! `.await` ties its lifetime back to `&self`'s borrow).
 //!
-//! This file still just returns "not yet implemented" — the next step is
-//! porting `phase0-smoke`'s `AgentHandle` pattern here for real, spawning
-//! `Agent::run()` on construction and implementing each method below by
-//! calling through the handle. See `docs/design.md` §6, `crates/miapd-eos-sys/README.md`.
+//! **A debugging note worth keeping, since it nearly led to a much more
+//! complicated (and unnecessary) design:** while porting this, real
+//! hardware testing seemed to show every architecture *except* a
+//! `current_thread` tokio runtime with direct, non-threaded calls
+//! silently failing — `ip_addr_add` reporting success while
+//! `show ipv6 interface` never showed the address. That pointed at a
+//! (surprising, undocumented) thread-affinity requirement in the EOS
+//! SDK. It wasn't real. The actual cause: the scratch `Loopback999`
+//! interface used for every test that session had been created,
+//! reconfigured, and torn down roughly ten times in quick succession,
+//! and had accumulated some stale internal state (never root-caused —
+//! plausibly something in EOS's own ND/DAD/Sysdb bookkeeping for that
+//! specific interface) that made `ip_addr_add` silently no-op
+//! regardless of which Rust threading model called it. The tell: the
+//! *exact* original `tokio::task::spawn_blocking`-per-call design,
+//! re-run against a brand new scratch interface, worked immediately.
+//! Lesson for next time: when a real-hardware test misbehaves in a way
+//! that "shouldn't be possible" for a given code change, rule out
+//! accumulated state on whatever piece of switch config is being reused
+//! *before* concluding the code is at fault — especially after many
+//! rapid iterations against the same scratch object.
+//!
+//! Two real bugs *were* found and fixed during this investigation,
+//! unrelated to the false lead above:
+//!   - `SdkBackend::new` now blocks until `on_initialized` fires before
+//!     returning (eos/agent.h: manager methods "should not be called
+//!     before this event" — confirmed the hard way: skipping the wait
+//!     let `ip_addr_add` silently no-op on at least one run).
+//!   - `Agent::on_agent_enabled` (cpp/shim.cc) now calls
+//!     `agent_shutdown_complete_is(true)` when disabled — overriding
+//!     the virtual method replaces the SDK's default implementation,
+//!     which does this automatically; without it, `daemon <name> /
+//!     shutdown` hung forever (confirmed on real hardware: ProcMgr kept
+//!     the process in "shutting down" indefinitely).
 
 use miapd_core::error::EosError;
 use miapd_core::types::{DownstreamInterface, PrefixLen};
+use miapd_eos_sys::{Agent, AgentEvent, install_event_sender, new_agent};
 use std::net::Ipv6Addr;
+use std::pin::Pin;
+use std::sync::mpsc;
+use std::thread::JoinHandle;
+use std::time::Duration;
 
-pub struct SdkBackend {
-    agent_name: String,
+/// A raw pointer to the `Agent`, usable from any thread.
+///
+/// SAFETY: every `Agent` method but `run()` takes an
+/// `eos::sdk_scoped_lock` in its C++ implementation (cpp/shim.cc) —
+/// the SDK's own documented mechanism (eos/sdk.h) for safe concurrent
+/// access from a thread other than the one running `run()`.
+#[derive(Clone, Copy)]
+struct AgentHandle(*mut Agent);
+
+unsafe impl Send for AgentHandle {}
+unsafe impl Sync for AgentHandle {}
+
+impl AgentHandle {
+    fn pin(self) -> Pin<&'static mut Agent> {
+        // SAFETY: `self.0` is derived from the `UniquePtr<Agent>` that
+        // `SdkBackend` keeps alive for its entire lifetime; every use
+        // goes through a `spawn_blocking` call `.await`ed before the
+        // borrow of `&self` that produced it ends (see `call`).
+        unsafe { Pin::new_unchecked(&mut *self.0) }
+    }
 }
 
+pub struct SdkBackend {
+    // Never touched again after construction — kept only so the `Agent`
+    // it owns stays alive for as long as `handle` points into it.
+    _agent: cxx::UniquePtr<Agent>,
+    handle: AgentHandle,
+    _run_thread: JoinHandle<()>,
+}
+
+/// How long to wait for `on_initialized` before giving up (§17 Phase 0
+/// found calling agent_mgr/ip_intf_mgr methods before that event fires
+/// silently no-ops rather than erroring — eos/agent.h warns "should not
+/// be called before this event" but doesn't say what happens if you do).
+const INITIALIZED_TIMEOUT: Duration = Duration::from_secs(30);
+
 impl SdkBackend {
-    pub fn new(agent_name: impl Into<String>) -> Self {
+    /// Register as `daemon <name>` and start the SDK's main loop on a
+    /// dedicated thread, blocking until `on_initialized` fires before
+    /// returning.
+    pub fn new(name: &str) -> Self {
+        let (tx, rx) = mpsc::channel::<AgentEvent>();
+        install_event_sender(tx);
+
+        let mut agent = new_agent(name);
+        // `Agent` is a cxx opaque C++ type, so it's `!Unpin` — use the
+        // unchecked variant to get `&mut Agent` out from under the Pin,
+        // then a raw pointer out from under that (see AgentHandle).
+        let inner: &mut Agent = unsafe { Pin::into_inner_unchecked(agent.pin_mut()) };
+        let handle = AgentHandle(inner as *mut _);
+
+        let args: Vec<String> = std::env::args().collect();
+        let run_thread = std::thread::spawn(move || {
+            handle.pin().run(args);
+        });
+
+        tracing::debug!("waiting for EOS SDK on_initialized");
+        loop {
+            match rx.recv_timeout(INITIALIZED_TIMEOUT) {
+                Ok(AgentEvent::Initialized) => break,
+                Ok(other) => tracing::debug!(?other, "EOS SDK agent event before on_initialized"),
+                Err(_) => {
+                    tracing::error!("timed out waiting for EOS SDK on_initialized");
+                    break;
+                }
+            }
+        }
+        tracing::debug!("EOS SDK initialized");
+
+        // Log subsequent AgentEvents (on_agent_option changes,
+        // on_agent_enabled) in the background. Consuming them to drive
+        // runtime re-planning is design brief §12 follow-up work, not
+        // yet wired into the `Daemon`.
+        std::thread::spawn(move || {
+            for event in rx {
+                tracing::debug!(?event, "EOS SDK agent event");
+            }
+        });
+
         Self {
-            agent_name: agent_name.into(),
+            _agent: agent,
+            handle,
+            _run_thread: run_thread,
         }
     }
 
-    fn not_yet_implemented(&self, op: &str) -> EosError {
-        EosError::Sdk(format!(
-            "{op} on agent {:?}: SDK command dispatch not yet implemented — see this file's \
-             module doc; blocked on Phase 0 (docs/design.md §6, §17)",
-            self.agent_name
-        ))
+    /// Run `f` against the agent on a blocking-pool thread, `.await`ing
+    /// it before returning — see module doc for why this keeps the raw
+    /// pointer inside `f` from outliving the `Agent` it points into.
+    async fn call<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(Pin<&'static mut Agent>) -> T + Send + 'static,
+    ) -> Result<T, EosError> {
+        let handle = self.handle;
+        tokio::task::spawn_blocking(move || f(handle.pin()))
+            .await
+            .map_err(|e| EosError::Sdk(format!("SDK call panicked: {e}")))
     }
 
     pub async fn add_address(
         &self,
-        _interface: &DownstreamInterface,
-        _address: Ipv6Addr,
-        _prefix_len: PrefixLen,
+        interface: &DownstreamInterface,
+        address: Ipv6Addr,
+        prefix_len: PrefixLen,
     ) -> Result<(), EosError> {
-        Err(self.not_yet_implemented("add_address"))
+        let intf = interface.name().as_str().to_string();
+        let addr = address.to_string();
+        let len = prefix_len.get();
+        let ok = self
+            .call(move |agent| agent.ip_addr_add(&intf, &addr, len))
+            .await?;
+        if ok {
+            Ok(())
+        } else {
+            Err(EosError::Sdk(format!(
+                "ip_addr_add({interface}, {address}/{len}) failed"
+            )))
+        }
     }
 
     pub async fn remove_address(
         &self,
-        _interface: &DownstreamInterface,
-        _address: Ipv6Addr,
-        _prefix_len: PrefixLen,
+        interface: &DownstreamInterface,
+        address: Ipv6Addr,
+        prefix_len: PrefixLen,
     ) -> Result<(), EosError> {
-        Err(self.not_yet_implemented("remove_address"))
+        let intf = interface.name().as_str().to_string();
+        let addr = address.to_string();
+        let len = prefix_len.get();
+        let ok = self
+            .call(move |agent| agent.ip_addr_del(&intf, &addr, len))
+            .await?;
+        if ok {
+            Ok(())
+        } else {
+            Err(EosError::Sdk(format!(
+                "ip_addr_del({interface}, {address}/{len}) failed"
+            )))
+        }
     }
 
     pub async fn current_addresses(
         &self,
-        _interface: &DownstreamInterface,
+        interface: &DownstreamInterface,
     ) -> Result<Vec<(Ipv6Addr, PrefixLen)>, EosError> {
-        Err(self.not_yet_implemented("current_addresses"))
+        let intf = interface.name().as_str().to_string();
+        let raw = self.call(move |agent| agent.ip_addrs(&intf)).await?;
+        raw.into_iter()
+            .map(|entry| parse_addr_mask(&entry))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| EosError::Sdk(format!("parsing ip_addrs({interface}) entry: {e}")))
     }
 
-    pub async fn status_set(&self, _key: &str, _value: &str) -> Result<(), EosError> {
-        Err(self.not_yet_implemented("status_set"))
+    pub async fn status_set(&self, key: &str, value: &str) -> Result<(), EosError> {
+        let key = key.to_string();
+        let value = value.to_string();
+        self.call(move |agent| agent.status_set(&key, &value)).await
     }
 
-    pub async fn agent_option(&self, _key: &str) -> Result<Option<String>, EosError> {
-        Err(self.not_yet_implemented("agent_option"))
+    pub async fn agent_option(&self, key: &str) -> Result<Option<String>, EosError> {
+        let key = key.to_string();
+        let value = self.call(move |agent| agent.agent_option(&key)).await?;
+        Ok(if value.is_empty() { None } else { Some(value) })
+    }
+}
+
+/// Parse the shim's `"<addr>/<prefix_len>"` format (see
+/// `Agent::ip_addrs` in `cpp/shim.cc`).
+fn parse_addr_mask(entry: &str) -> Result<(Ipv6Addr, PrefixLen), String> {
+    let (addr, len) = entry
+        .split_once('/')
+        .ok_or_else(|| format!("expected \"<addr>/<len>\", got {entry:?}"))?;
+    let addr: Ipv6Addr = addr.parse().map_err(|e| format!("{addr:?}: {e}"))?;
+    let len: u8 = len.parse().map_err(|e| format!("{len:?}: {e}"))?;
+    let len = PrefixLen::new(len).map_err(|e| e.to_string())?;
+    Ok((addr, len))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_addr_mask_reads_address_and_length() {
+        let (addr, len) = parse_addr_mask("2001:db8:abcd::1/64").unwrap();
+        assert_eq!(addr, "2001:db8:abcd::1".parse::<Ipv6Addr>().unwrap());
+        assert_eq!(len.get(), 64);
+    }
+
+    #[test]
+    fn parse_addr_mask_rejects_malformed_entries() {
+        assert!(parse_addr_mask("not-an-address").is_err());
+        assert!(parse_addr_mask("2001:db8::1/not-a-number").is_err());
     }
 }
