@@ -143,20 +143,25 @@ mod tests {
     }
 
     #[test]
-    fn rt_doubles_and_is_capped_at_mrt() {
+    fn rt_doubles_until_capped_at_mrt() {
         let mut timer = RetransmitTimer::new(RetransmitParams::REQUEST);
+        let mrt = RetransmitParams::REQUEST.mrt;
         let mut prev = timer.current();
-        for _ in 0..20 {
-            match timer.retransmit() {
-                Some(next) => {
-                    // Never exceeds MRT once capped (allow jitter headroom).
-                    assert!(next <= RetransmitParams::REQUEST.mrt.mul_f64(1.11));
-                    prev = next;
-                }
-                None => break,
+        while let Some(next) = timer.retransmit() {
+            // Never exceeds MRT plus jitter headroom.
+            assert!(next <= mrt.mul_f64(1.11), "{next:?} exceeds jittered MRT");
+            if prev.mul_f64(2.0) <= mrt {
+                // Still in the doubling regime: next = jittered(2 * prev),
+                // so it must land within +/-10% of exactly double.
+                assert!(
+                    next >= prev.mul_f64(1.79) && next <= prev.mul_f64(2.21),
+                    "{next:?} is not ~double {prev:?}"
+                );
             }
+            prev = next;
         }
-        let _ = prev;
+        // The schedule terminating at all is REQ_MAX_RC's doing, covered
+        // by request_gives_up_after_mrc.
     }
 
     #[test]

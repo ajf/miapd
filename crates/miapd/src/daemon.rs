@@ -121,8 +121,10 @@ impl<E: EosControl + ?Sized, S: LeaseStore + ?Sized> Daemon<E, S> {
                 Ok(())
             }
             LeaseEvent::Changed { old, new } => {
-                self.begin_migration(old, &new).await?;
+                // §9 ordering is deliberate: install the new prefix first
+                // so hosts start seeing it, *then* deprecate the old one.
                 self.apply_snapshot(&new).await?;
+                self.begin_migration(old, &new).await?;
                 self.store.save_lease(&self.lease_from_snapshot(&new))?;
                 Ok(())
             }
@@ -379,7 +381,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn changed_deprecates_old_prefix_before_applying_new() {
+    async fn changed_applies_new_prefix_before_deprecating_old() {
         let d = daemon(test_config(1800));
         // Establish the old lease first, as a real restart-free run would.
         d.on_lease_event(LeaseEvent::Acquired(snapshot("2001:db8:abcd::/56", 3600)))
@@ -394,9 +396,23 @@ mod tests {
         .unwrap();
 
         let ops = d.eos.ops();
-        // The first two ops are from the initial Acquired; migration ops follow.
+        // The first two ops are from the initial Acquired; migration ops
+        // follow, in §9's order: install the new prefix first (hosts
+        // start migrating), then deprecate the old.
         let migration_ops = &ops[2..];
         match &migration_ops[0] {
+            EosOp::AddAddress { address, .. } => {
+                assert_eq!(*address, "2001:db8:beef::1".parse::<Ipv6Addr>().unwrap());
+            }
+            other => panic!("expected the new address to be installed first, got {other:?}"),
+        }
+        match &migration_ops[1] {
+            EosOp::SetNdPrefix { prefix, .. } => {
+                assert_eq!(prefix.net(), "2001:db8:beef::/64".parse().unwrap());
+            }
+            other => panic!("expected the new nd prefix second, got {other:?}"),
+        }
+        match &migration_ops[2] {
             EosOp::SetNdPrefix {
                 prefix,
                 valid,
@@ -407,10 +423,8 @@ mod tests {
                 assert_eq!(preferred.0, LifetimeSeconds::Finite(0));
                 assert_eq!(valid.0, LifetimeSeconds::Finite(1800));
             }
-            other => panic!("expected the old prefix to be deprecated first, got {other:?}"),
+            other => panic!("expected the old prefix deprecated last, got {other:?}"),
         }
-        assert!(matches!(migration_ops[1], EosOp::AddAddress { .. }));
-        assert!(matches!(migration_ops[2], EosOp::SetNdPrefix { .. }));
 
         let migrations = d.store.load_migrations().unwrap();
         assert_eq!(migrations.len(), 1);

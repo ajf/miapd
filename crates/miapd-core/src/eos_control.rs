@@ -292,11 +292,16 @@ impl EosControl for MockEosControl {
     }
 
     async fn agent_option(&self, key: &str) -> Result<Option<String>, EosError> {
+        // Match the real backend's hardware-confirmed behavior: EOS
+        // reports an unset option as an empty string, which the SDK
+        // backend maps to `None` — an empty seeded value must therefore
+        // read back as `None` here too.
         Ok(self
             .agent_options
             .lock()
             .expect("mock mutex poisoned")
             .get(key)
+            .filter(|value| !value.is_empty())
             .cloned())
     }
 }

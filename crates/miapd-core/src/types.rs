@@ -395,20 +395,18 @@ mod tests {
     }
 
     #[test]
-    fn downstream_prefix_offset_zero_is_first_slash64() {
+    fn downstream_prefix_offset_selects_nth_slash64() {
         let delegated = DelegatedPrefix::new(net("2001:db8:abcd::/56"));
-        let d = delegated.downstream_prefix(PrefixOffset::new(0)).unwrap();
-        assert_eq!(d.net(), net("2001:db8:abcd::/64"));
-    }
-
-    #[test]
-    fn downstream_prefix_offset_indexes_into_delegation() {
-        let delegated = DelegatedPrefix::new(net("2001:db8:abcd::/56"));
-        let d = delegated.downstream_prefix(PrefixOffset::new(1)).unwrap();
-        assert_eq!(d.net(), net("2001:db8:abcd:1::/64"));
-
-        let d = delegated.downstream_prefix(PrefixOffset::new(255)).unwrap();
-        assert_eq!(d.net(), net("2001:db8:abcd:ff::/64"));
+        for (offset, expected) in [
+            (0, "2001:db8:abcd::/64"),
+            (1, "2001:db8:abcd:1::/64"),
+            (255, "2001:db8:abcd:ff::/64"),
+        ] {
+            let d = delegated
+                .downstream_prefix(PrefixOffset::new(offset))
+                .unwrap();
+            assert_eq!(d.net(), net(expected), "offset {offset}");
+        }
     }
 
     #[test]
