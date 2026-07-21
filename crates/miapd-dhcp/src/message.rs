@@ -1,0 +1,346 @@
+//! Builds and parses the IA_PD-only DHCPv6 messages the client exchanges
+//! (design brief §8). `dhcproto` owns wire encode/decode; everything here
+//! is just assembling/reading its option types.
+
+use miapd_core::types::{
+    DelegatedPrefix, Duid, Iaid, LifetimeSeconds, PreferredLifetime, PrefixHintLen, ValidLifetime,
+};
+use std::time::Duration;
+
+use dhcproto::v6::{self, DhcpOption, IAPrefix, MessageType, Status};
+
+/// Builds client-originated messages for one client identity. Holds no
+/// mutable state — every method takes what it needs and returns a fresh
+/// `Message`.
+pub struct MessageFactory {
+    pub client_duid: Duid,
+    pub iaid: Iaid,
+    pub prefix_hint_len: PrefixHintLen,
+}
+
+fn elapsed_time_centiseconds(elapsed: Duration) -> u16 {
+    (elapsed.as_millis() / 10).min(u16::MAX as u128) as u16
+}
+
+impl MessageFactory {
+    fn iaprefix_hint(&self) -> IAPrefix {
+        IAPrefix {
+            preferred_lifetime: 0,
+            valid_lifetime: 0,
+            prefix_len: self.prefix_hint_len.get(),
+            prefix_ip: std::net::Ipv6Addr::UNSPECIFIED,
+            opts: v6::DhcpOptions::new(),
+        }
+    }
+
+    fn base_message(&self, msg_type: MessageType, xid: [u8; 3], elapsed: Duration) -> v6::Message {
+        let mut msg = v6::Message::new_with_id(msg_type, xid);
+        msg.opts_mut()
+            .insert(DhcpOption::ClientId(self.client_duid.as_bytes().to_vec()));
+        msg.opts_mut()
+            .insert(DhcpOption::ElapsedTime(elapsed_time_centiseconds(elapsed)));
+        msg
+    }
+
+    /// The initial Solicit: IA_PD carrying only our size hint, no prefix
+    /// yet (RFC 8415 §18.2.1). Never an IA_NA (design brief non-goal).
+    pub fn solicit(&self, xid: [u8; 3], elapsed: Duration) -> v6::Message {
+        let mut msg = self.base_message(MessageType::Solicit, xid, elapsed);
+        let mut ia_opts = v6::DhcpOptions::new();
+        ia_opts.insert(DhcpOption::IAPrefix(self.iaprefix_hint()));
+        msg.opts_mut().insert(DhcpOption::IAPD(v6::IAPD {
+            id: self.iaid.get(),
+            t1: 0,
+            t2: 0,
+            opts: ia_opts,
+        }));
+        msg
+    }
+
+    /// Request the prefix a server Advertised, per RFC 8415 §18.2.2.
+    pub fn request(
+        &self,
+        xid: [u8; 3],
+        elapsed: Duration,
+        server_duid: &Duid,
+        advertised: &IAPrefix,
+    ) -> v6::Message {
+        let mut msg = self.base_message(MessageType::Request, xid, elapsed);
+        msg.opts_mut()
+            .insert(DhcpOption::ServerId(server_duid.as_bytes().to_vec()));
+        let mut ia_opts = v6::DhcpOptions::new();
+        ia_opts.insert(DhcpOption::IAPrefix(advertised.clone()));
+        msg.opts_mut().insert(DhcpOption::IAPD(v6::IAPD {
+            id: self.iaid.get(),
+            t1: 0,
+            t2: 0,
+            opts: ia_opts,
+        }));
+        msg
+    }
+
+    /// Renew the currently bound prefix with the server that granted it
+    /// (unicast in principle; transport-level addressing is the caller's
+    /// concern), RFC 8415 §18.2.4.
+    pub fn renew(
+        &self,
+        xid: [u8; 3],
+        elapsed: Duration,
+        server_duid: &Duid,
+        current: &DelegatedPrefix,
+    ) -> v6::Message {
+        let mut msg = self.base_message(MessageType::Renew, xid, elapsed);
+        msg.opts_mut()
+            .insert(DhcpOption::ServerId(server_duid.as_bytes().to_vec()));
+        msg.opts_mut()
+            .insert(DhcpOption::IAPD(self.iapd_for_current(current)));
+        msg
+    }
+
+    /// Rebind when the original server hasn't responded by T2 — no
+    /// Server ID, sent to all servers (RFC 8415 §18.2.5).
+    pub fn rebind(
+        &self,
+        xid: [u8; 3],
+        elapsed: Duration,
+        current: &DelegatedPrefix,
+    ) -> v6::Message {
+        let mut msg = self.base_message(MessageType::Rebind, xid, elapsed);
+        msg.opts_mut()
+            .insert(DhcpOption::IAPD(self.iapd_for_current(current)));
+        msg
+    }
+
+    fn iapd_for_current(&self, current: &DelegatedPrefix) -> v6::IAPD {
+        let mut ia_opts = v6::DhcpOptions::new();
+        ia_opts.insert(DhcpOption::IAPrefix(IAPrefix {
+            preferred_lifetime: 0,
+            valid_lifetime: 0,
+            prefix_len: current.prefix_len(),
+            prefix_ip: current.net().network(),
+            opts: v6::DhcpOptions::new(),
+        }));
+        v6::IAPD {
+            id: self.iaid.get(),
+            t1: 0,
+            t2: 0,
+            opts: ia_opts,
+        }
+    }
+}
+
+/// The lease information carried in a server's IA_PD (Advertise or
+/// Reply): the delegated prefix plus its T1/T2 and lifetimes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IaPdLease {
+    pub prefix: DelegatedPrefix,
+    pub t1: u32,
+    pub t2: u32,
+    pub preferred_lifetime: PreferredLifetime,
+    pub valid_lifetime: ValidLifetime,
+}
+
+/// Why a server's response didn't yield a usable lease.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum LeaseExtractError {
+    #[error("message carries no IA_PD option")]
+    NoIaPd,
+    #[error("IA_PD carries no IAPrefix option")]
+    NoIaPrefix,
+    #[error("server returned status {status:?}: {message}")]
+    Status { status: Status, message: String },
+}
+
+/// Extract the server's DUID from a message's ServerId option, if present.
+pub fn server_duid(msg: &v6::Message) -> Option<Duid> {
+    match msg.opts().get(v6::OptionCode::ServerId) {
+        Some(DhcpOption::ServerId(bytes)) => Some(Duid::new(bytes.clone())),
+        _ => None,
+    }
+}
+
+/// Extract the lease carried in a message's IA_PD, honouring any
+/// top-level or per-IA_PD `StatusCode` (e.g. `NoPrefixAvail`, design brief
+/// §8).
+pub fn extract_lease(msg: &v6::Message) -> Result<IaPdLease, LeaseExtractError> {
+    if let Some(DhcpOption::StatusCode(v6::StatusCode { status, msg: text })) =
+        msg.opts().get(v6::OptionCode::StatusCode)
+    {
+        if *status != Status::Success {
+            return Err(LeaseExtractError::Status {
+                status: *status,
+                message: text.clone(),
+            });
+        }
+    }
+
+    let Some(DhcpOption::IAPD(iapd)) = msg.opts().get(v6::OptionCode::IAPD) else {
+        return Err(LeaseExtractError::NoIaPd);
+    };
+
+    if let Some(DhcpOption::StatusCode(v6::StatusCode { status, msg: text })) =
+        iapd.opts.get(v6::OptionCode::StatusCode)
+    {
+        if *status != Status::Success {
+            return Err(LeaseExtractError::Status {
+                status: *status,
+                message: text.clone(),
+            });
+        }
+    }
+
+    let Some(DhcpOption::IAPrefix(prefix)) = iapd.opts.get(v6::OptionCode::IAPrefix) else {
+        return Err(LeaseExtractError::NoIaPrefix);
+    };
+
+    let net = ipnet::Ipv6Net::new(prefix.prefix_ip, prefix.prefix_len).unwrap_or_else(|_| {
+        ipnet::Ipv6Net::new(prefix.prefix_ip, 128).expect("128 is always valid")
+    });
+
+    Ok(IaPdLease {
+        prefix: DelegatedPrefix::new(net.trunc()),
+        t1: iapd.t1,
+        t2: iapd.t2,
+        preferred_lifetime: PreferredLifetime(LifetimeSeconds::from_raw(prefix.preferred_lifetime)),
+        valid_lifetime: ValidLifetime(LifetimeSeconds::from_raw(prefix.valid_lifetime)),
+    })
+}
+
+/// The raw `IAPrefix` from a message's IA_PD, for building the follow-up
+/// Request from an Advertise.
+pub fn extract_iaprefix(msg: &v6::Message) -> Option<IAPrefix> {
+    match msg.opts().get(v6::OptionCode::IAPD) {
+        Some(DhcpOption::IAPD(iapd)) => match iapd.opts.get(v6::OptionCode::IAPrefix) {
+            Some(DhcpOption::IAPrefix(p)) => Some(p.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dhcproto::{Decodable, Decoder, Encodable, Encoder};
+
+    fn factory() -> MessageFactory {
+        MessageFactory {
+            client_duid: Duid::new(vec![0, 3, 0, 1, 1, 2, 3, 4, 5, 6]),
+            iaid: Iaid::new(1),
+            prefix_hint_len: PrefixHintLen::new(56).unwrap(),
+        }
+    }
+
+    fn roundtrip(msg: &v6::Message) -> v6::Message {
+        let mut buf = Vec::new();
+        msg.encode(&mut Encoder::new(&mut buf)).unwrap();
+        v6::Message::decode(&mut Decoder::new(&buf)).unwrap()
+    }
+
+    #[test]
+    fn solicit_carries_ia_pd_and_never_ia_na() {
+        let msg = factory().solicit([1, 2, 3], Duration::ZERO);
+        assert!(msg.opts().get(v6::OptionCode::IAPD).is_some());
+        assert!(msg.opts().get(v6::OptionCode::IANA).is_none());
+        assert_eq!(msg.msg_type(), MessageType::Solicit);
+
+        // Golden packet: round-trips byte-for-byte through dhcproto.
+        let decoded = roundtrip(&msg);
+        assert_eq!(msg, decoded);
+        assert!(decoded.opts().get(v6::OptionCode::IAPD).is_some());
+        assert!(decoded.opts().get(v6::OptionCode::IANA).is_none());
+    }
+
+    #[test]
+    fn request_carries_server_id_and_advertised_prefix() {
+        let server_duid = Duid::new(vec![9, 9, 9]);
+        let advertised = IAPrefix {
+            preferred_lifetime: 1800,
+            valid_lifetime: 3600,
+            prefix_len: 56,
+            prefix_ip: "2001:db8:abcd::".parse().unwrap(),
+            opts: v6::DhcpOptions::new(),
+        };
+        let msg = factory().request(
+            [1, 2, 3],
+            Duration::from_millis(250),
+            &server_duid,
+            &advertised,
+        );
+
+        assert!(msg.opts().get(v6::OptionCode::IANA).is_none());
+        match msg.opts().get(v6::OptionCode::ServerId) {
+            Some(DhcpOption::ServerId(bytes)) => assert_eq!(bytes, server_duid.as_bytes()),
+            other => panic!("expected ServerId, got {other:?}"),
+        }
+        assert_eq!(extract_iaprefix(&msg), Some(advertised));
+
+        let decoded = roundtrip(&msg);
+        assert_eq!(msg, decoded);
+    }
+
+    #[test]
+    fn renew_and_rebind_carry_current_prefix_no_ia_na() {
+        let current = DelegatedPrefix::new("2001:db8:abcd::/56".parse().unwrap());
+        let server_duid = Duid::new(vec![9, 9, 9]);
+
+        let renew = factory().renew([1, 2, 3], Duration::ZERO, &server_duid, &current);
+        assert!(renew.opts().get(v6::OptionCode::ServerId).is_some());
+        assert!(renew.opts().get(v6::OptionCode::IANA).is_none());
+
+        let rebind = factory().rebind([1, 2, 3], Duration::ZERO, &current);
+        assert!(rebind.opts().get(v6::OptionCode::ServerId).is_none());
+        assert!(rebind.opts().get(v6::OptionCode::IANA).is_none());
+    }
+
+    #[test]
+    fn extract_lease_reads_prefix_and_lifetimes() {
+        let mut msg = v6::Message::new(MessageType::Reply);
+        let mut ia_opts = v6::DhcpOptions::new();
+        ia_opts.insert(DhcpOption::IAPrefix(IAPrefix {
+            preferred_lifetime: 1800,
+            valid_lifetime: 3600,
+            prefix_len: 56,
+            prefix_ip: "2001:db8:abcd::".parse().unwrap(),
+            opts: v6::DhcpOptions::new(),
+        }));
+        msg.opts_mut().insert(DhcpOption::IAPD(v6::IAPD {
+            id: 1,
+            t1: 900,
+            t2: 1440,
+            opts: ia_opts,
+        }));
+
+        let lease = extract_lease(&msg).unwrap();
+        assert_eq!(lease.prefix.net(), "2001:db8:abcd::/56".parse().unwrap());
+        assert_eq!(lease.t1, 900);
+        assert_eq!(lease.t2, 1440);
+    }
+
+    #[test]
+    fn extract_lease_surfaces_no_prefix_avail_status() {
+        let mut msg = v6::Message::new(MessageType::Reply);
+        msg.opts_mut().insert(DhcpOption::IAPD(v6::IAPD {
+            id: 1,
+            t1: 0,
+            t2: 0,
+            opts: {
+                let mut opts = v6::DhcpOptions::new();
+                opts.insert(DhcpOption::StatusCode(v6::StatusCode {
+                    status: Status::NoPrefixAvail,
+                    msg: "no prefixes left".to_string(),
+                }));
+                opts
+            },
+        }));
+
+        let err = extract_lease(&msg).unwrap_err();
+        assert!(matches!(
+            err,
+            LeaseExtractError::Status {
+                status: Status::NoPrefixAvail,
+                ..
+            }
+        ));
+    }
+}

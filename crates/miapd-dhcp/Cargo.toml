@@ -1,0 +1,24 @@
+[package]
+name = "miapd-dhcp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "miapd DHCPv6 IA_PD client state machine (RFC 8415)"
+
+[dependencies]
+miapd-core = { workspace = true }
+dhcproto = { workspace = true }
+ipnet = { workspace = true }
+tokio = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+async-trait = { workspace = true }
+rand = { workspace = true }
+socket2 = { workspace = true }
+libc = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

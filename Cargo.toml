@@ -1,0 +1,44 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/miapd",
+    "crates/miapd-core",
+    "crates/miapd-dhcp",
+    "crates/miapd-eos",
+    "crates/miapd-eos-sys",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.87"
+license = "GPL-3.0-or-later"
+authors = ["Andrew Forgue <andrew@forgue.io>"]
+repository = "https://github.com/ajf/miapd"
+
+[workspace.dependencies]
+miapd-core = { path = "crates/miapd-core" }
+miapd-dhcp = { path = "crates/miapd-dhcp" }
+miapd-eos = { path = "crates/miapd-eos" }
+miapd-eos-sys = { path = "crates/miapd-eos-sys" }
+
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal", "io-util"] }
+dhcproto = "0.15"
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ipnet = { version = "2", features = ["serde"] }
+thiserror = "2"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+cxx = "1"
+cxx-build = "1"
+rand = "0.8"
+async-trait = "0.1"
+socket2 = { version = "0.5", features = ["all"] }
+libc = "0.2"
+
+[profile.release]
+lto = true
+codegen-units = 1

@@ -1,0 +1,353 @@
+//! The seam between domain logic and the switch (design brief §5, §10).
+//! Nothing above this trait knows whether it's talking to real EOS SDK/eAPI
+//! or a mock — that's what makes the daemon testable without hardware.
+
+use crate::error::EosError;
+use crate::types::{
+    DownstreamInterface, DownstreamPrefix, PreferredLifetime, PrefixLen, ValidLifetime,
+};
+use async_trait::async_trait;
+use std::net::Ipv6Addr;
+
+#[async_trait]
+pub trait EosControl: Send + Sync {
+    /// Idempotently ensure `address/prefix_len` is assigned on `interface`.
+    async fn add_address(
+        &self,
+        interface: &DownstreamInterface,
+        address: Ipv6Addr,
+        prefix_len: PrefixLen,
+    ) -> Result<(), EosError>;
+
+    /// Idempotently ensure `address/prefix_len` is absent from `interface`.
+    async fn remove_address(
+        &self,
+        interface: &DownstreamInterface,
+        address: Ipv6Addr,
+        prefix_len: PrefixLen,
+    ) -> Result<(), EosError>;
+
+    /// Read the addresses currently configured on `interface` (SDK
+    /// `ip_intf_mgr.ip_addrs`).
+    async fn current_addresses(
+        &self,
+        interface: &DownstreamInterface,
+    ) -> Result<Vec<(Ipv6Addr, PrefixLen)>, EosError>;
+
+    /// Set (or update) an `ipv6 nd prefix <prefix> <valid> <preferred>`
+    /// entry on `interface` via eAPI.
+    async fn set_nd_prefix(
+        &self,
+        interface: &DownstreamInterface,
+        prefix: DownstreamPrefix,
+        valid: ValidLifetime,
+        preferred: PreferredLifetime,
+    ) -> Result<(), EosError>;
+
+    /// Remove an `ipv6 nd prefix` entry via eAPI.
+    async fn remove_nd_prefix(
+        &self,
+        interface: &DownstreamInterface,
+        prefix: DownstreamPrefix,
+    ) -> Result<(), EosError>;
+
+    /// Read the `ipv6 nd prefix` entries currently configured on
+    /// `interface` via eAPI `show running-config`.
+    async fn current_nd_prefixes(
+        &self,
+        interface: &DownstreamInterface,
+    ) -> Result<Vec<(DownstreamPrefix, ValidLifetime, PreferredLifetime)>, EosError>;
+
+    /// Publish a `show daemon <name>` status field via the SDK agent's
+    /// `status_set`.
+    async fn status_set(&self, key: &str, value: &str) -> Result<(), EosError>;
+
+    /// Read a `daemon` agent-option by name.
+    async fn agent_option(&self, key: &str) -> Result<Option<String>, EosError>;
+}
+
+/// One operation recorded by [`MockEosControl`], for asserting the exact
+/// sequence the daemon issues (design brief §16: "assert the daemon issues
+/// the expected SDK/eAPI operations in the expected order").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EosOp {
+    AddAddress {
+        interface: DownstreamInterface,
+        address: Ipv6Addr,
+        prefix_len: PrefixLen,
+    },
+    RemoveAddress {
+        interface: DownstreamInterface,
+        address: Ipv6Addr,
+        prefix_len: PrefixLen,
+    },
+    SetNdPrefix {
+        interface: DownstreamInterface,
+        prefix: DownstreamPrefix,
+        valid: ValidLifetime,
+        preferred: PreferredLifetime,
+    },
+    RemoveNdPrefix {
+        interface: DownstreamInterface,
+        prefix: DownstreamPrefix,
+    },
+    StatusSet {
+        key: String,
+        value: String,
+    },
+}
+
+type AddressTable = std::collections::HashMap<DownstreamInterface, Vec<(Ipv6Addr, PrefixLen)>>;
+type NdPrefixTable = std::collections::HashMap<
+    DownstreamInterface,
+    Vec<(DownstreamPrefix, ValidLifetime, PreferredLifetime)>,
+>;
+
+/// Hardware-free `EosControl`: records every call in order and serves
+/// canned address/nd-prefix state, configurable per test.
+#[derive(Default)]
+pub struct MockEosControl {
+    ops: std::sync::Mutex<Vec<EosOp>>,
+    addresses: std::sync::Mutex<AddressTable>,
+    nd_prefixes: std::sync::Mutex<NdPrefixTable>,
+    agent_options: std::sync::Mutex<std::collections::HashMap<String, String>>,
+}
+
+impl MockEosControl {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn ops(&self) -> Vec<EosOp> {
+        self.ops.lock().expect("mock mutex poisoned").clone()
+    }
+
+    pub fn seed_address(
+        &self,
+        interface: DownstreamInterface,
+        address: Ipv6Addr,
+        prefix_len: PrefixLen,
+    ) {
+        self.addresses
+            .lock()
+            .expect("mock mutex poisoned")
+            .entry(interface)
+            .or_default()
+            .push((address, prefix_len));
+    }
+
+    pub fn seed_nd_prefix(
+        &self,
+        interface: DownstreamInterface,
+        prefix: DownstreamPrefix,
+        valid: ValidLifetime,
+        preferred: PreferredLifetime,
+    ) {
+        self.nd_prefixes
+            .lock()
+            .expect("mock mutex poisoned")
+            .entry(interface)
+            .or_default()
+            .push((prefix, valid, preferred));
+    }
+
+    pub fn set_agent_option(&self, key: impl Into<String>, value: impl Into<String>) {
+        self.agent_options
+            .lock()
+            .expect("mock mutex poisoned")
+            .insert(key.into(), value.into());
+    }
+}
+
+#[async_trait]
+impl EosControl for MockEosControl {
+    async fn add_address(
+        &self,
+        interface: &DownstreamInterface,
+        address: Ipv6Addr,
+        prefix_len: PrefixLen,
+    ) -> Result<(), EosError> {
+        self.ops
+            .lock()
+            .expect("mock mutex poisoned")
+            .push(EosOp::AddAddress {
+                interface: interface.clone(),
+                address,
+                prefix_len,
+            });
+        let mut addrs = self.addresses.lock().expect("mock mutex poisoned");
+        let entry = addrs.entry(interface.clone()).or_default();
+        if !entry.iter().any(|(a, l)| *a == address && *l == prefix_len) {
+            entry.push((address, prefix_len));
+        }
+        Ok(())
+    }
+
+    async fn remove_address(
+        &self,
+        interface: &DownstreamInterface,
+        address: Ipv6Addr,
+        prefix_len: PrefixLen,
+    ) -> Result<(), EosError> {
+        self.ops
+            .lock()
+            .expect("mock mutex poisoned")
+            .push(EosOp::RemoveAddress {
+                interface: interface.clone(),
+                address,
+                prefix_len,
+            });
+        if let Some(entry) = self
+            .addresses
+            .lock()
+            .expect("mock mutex poisoned")
+            .get_mut(interface)
+        {
+            entry.retain(|(a, l)| !(*a == address && *l == prefix_len));
+        }
+        Ok(())
+    }
+
+    async fn current_addresses(
+        &self,
+        interface: &DownstreamInterface,
+    ) -> Result<Vec<(Ipv6Addr, PrefixLen)>, EosError> {
+        Ok(self
+            .addresses
+            .lock()
+            .expect("mock mutex poisoned")
+            .get(interface)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    async fn set_nd_prefix(
+        &self,
+        interface: &DownstreamInterface,
+        prefix: DownstreamPrefix,
+        valid: ValidLifetime,
+        preferred: PreferredLifetime,
+    ) -> Result<(), EosError> {
+        self.ops
+            .lock()
+            .expect("mock mutex poisoned")
+            .push(EosOp::SetNdPrefix {
+                interface: interface.clone(),
+                prefix,
+                valid,
+                preferred,
+            });
+        let mut nd = self.nd_prefixes.lock().expect("mock mutex poisoned");
+        let entry = nd.entry(interface.clone()).or_default();
+        entry.retain(|(p, _, _)| *p != prefix);
+        entry.push((prefix, valid, preferred));
+        Ok(())
+    }
+
+    async fn remove_nd_prefix(
+        &self,
+        interface: &DownstreamInterface,
+        prefix: DownstreamPrefix,
+    ) -> Result<(), EosError> {
+        self.ops
+            .lock()
+            .expect("mock mutex poisoned")
+            .push(EosOp::RemoveNdPrefix {
+                interface: interface.clone(),
+                prefix,
+            });
+        if let Some(entry) = self
+            .nd_prefixes
+            .lock()
+            .expect("mock mutex poisoned")
+            .get_mut(interface)
+        {
+            entry.retain(|(p, _, _)| *p != prefix);
+        }
+        Ok(())
+    }
+
+    async fn current_nd_prefixes(
+        &self,
+        interface: &DownstreamInterface,
+    ) -> Result<Vec<(DownstreamPrefix, ValidLifetime, PreferredLifetime)>, EosError> {
+        Ok(self
+            .nd_prefixes
+            .lock()
+            .expect("mock mutex poisoned")
+            .get(interface)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    async fn status_set(&self, key: &str, value: &str) -> Result<(), EosError> {
+        self.ops
+            .lock()
+            .expect("mock mutex poisoned")
+            .push(EosOp::StatusSet {
+                key: key.to_string(),
+                value: value.to_string(),
+            });
+        Ok(())
+    }
+
+    async fn agent_option(&self, key: &str) -> Result<Option<String>, EosError> {
+        Ok(self
+            .agent_options
+            .lock()
+            .expect("mock mutex poisoned")
+            .get(key)
+            .cloned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::{InterfaceName, LifetimeSeconds};
+
+    fn iface(name: &str) -> DownstreamInterface {
+        DownstreamInterface::new(InterfaceName::new(name).unwrap())
+    }
+
+    #[tokio::test]
+    async fn records_ops_in_order() {
+        let mock = MockEosControl::new();
+        let interface = iface("Ethernet1");
+        let prefix = DownstreamPrefix::new("2001:db8::/64".parse().unwrap()).unwrap();
+
+        mock.add_address(
+            &interface,
+            "2001:db8::1".parse().unwrap(),
+            PrefixLen::new(64).unwrap(),
+        )
+        .await
+        .unwrap();
+        mock.set_nd_prefix(
+            &interface,
+            prefix,
+            ValidLifetime(LifetimeSeconds::Finite(3600)),
+            PreferredLifetime(LifetimeSeconds::Finite(1800)),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(mock.ops().len(), 2);
+        assert!(matches!(mock.ops()[0], EosOp::AddAddress { .. }));
+        assert!(matches!(mock.ops()[1], EosOp::SetNdPrefix { .. }));
+    }
+
+    #[tokio::test]
+    async fn seeded_state_is_readable() {
+        let mock = MockEosControl::new();
+        let interface = iface("Ethernet1");
+        mock.seed_address(
+            interface.clone(),
+            "2001:db8::1".parse().unwrap(),
+            PrefixLen::new(64).unwrap(),
+        );
+
+        let addrs = mock.current_addresses(&interface).await.unwrap();
+        assert_eq!(addrs.len(), 1);
+    }
+}

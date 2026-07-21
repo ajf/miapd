@@ -1,0 +1,99 @@
+//! The `cxx` bridge itself. Everything on the Rust side of this file sees
+//! only plain strings/bools/vectors — all EOS SDK type mapping happens in
+//! `cpp/shim.cc`, which is the only file that touches the SDK's C++ API
+//! directly (see `cpp/shim.h` for why, and this crate's README for the
+//! Phase 0 validation this needs before anything is built on top of it).
+
+use std::sync::mpsc::Sender;
+use std::sync::{Mutex, OnceLock};
+
+/// Events forwarded from the EOS SDK's callback thread (`agent_handler`
+/// overrides, invoked on the SDK's own event loop thread) into whatever
+/// async core installed a sender. Per the design brief §6: keep all SDK
+/// object access on the SDK thread; bridge events out via a channel rather
+/// than calling back into the async world directly.
+#[derive(Debug, Clone)]
+pub enum AgentEvent {
+    Initialized,
+    Enabled(bool),
+    OptionChanged { name: String, value: String },
+}
+
+static EVENT_SENDER: OnceLock<Mutex<Sender<AgentEvent>>> = OnceLock::new();
+
+/// Install the channel the SDK callback thread forwards events into. Must
+/// be called once, before `Agent::run` starts the SDK main loop.
+pub fn install_event_sender(sender: Sender<AgentEvent>) {
+    let _ = EVENT_SENDER.set(Mutex::new(sender));
+}
+
+fn send_event(event: AgentEvent) {
+    if let Some(sender) = EVENT_SENDER.get() {
+        let _ = sender
+            .lock()
+            .expect("agent event sender mutex poisoned")
+            .send(event);
+    }
+}
+
+// Invoked by the C++ `Agent` shim (see cpp/shim.cc) from the SDK's
+// `agent_handler` overrides. Defined here, at module scope, so the
+// `extern "Rust"` block below can bind to them.
+fn on_initialized() {
+    send_event(AgentEvent::Initialized);
+}
+
+fn on_agent_enabled(enabled: bool) {
+    send_event(AgentEvent::Enabled(enabled));
+}
+
+fn on_agent_option(name: &str, value: &str) {
+    send_event(AgentEvent::OptionChanged {
+        name: name.to_string(),
+        value: value.to_string(),
+    });
+}
+
+#[cxx::bridge(namespace = "miapd::shim")]
+mod ffi {
+    extern "Rust" {
+        fn on_initialized();
+        fn on_agent_enabled(enabled: bool);
+        fn on_agent_option(name: &str, value: &str);
+    }
+
+    unsafe extern "C++" {
+        include!("miapd-eos-sys/cpp/shim.h");
+
+        type Agent;
+
+        /// Construct (but do not yet run) the agent, registering it under
+        /// `name` with the EOS SDK — this becomes `daemon <name>` in
+        /// running-config.
+        fn new_agent(name: &str) -> UniquePtr<Agent>;
+
+        /// Enter the SDK's blocking `agent_main_loop`. Run this on its own
+        /// dedicated thread (design brief §6).
+        fn run(self: Pin<&mut Agent>);
+        fn stop(self: Pin<&mut Agent>);
+
+        /// Read a `daemon <name>` agent-option.
+        fn agent_option(self: &Agent, name: &str) -> String;
+
+        /// Publish a `show daemon <name>` status field.
+        fn status_set(self: Pin<&mut Agent>, key: &str, value: &str);
+
+        /// Idempotently add/remove an IPv6 address on an interface via
+        /// `ip_intf_mgr`. `addr` is the address only (no prefix length);
+        /// `prefix_len` is passed separately since it's always exactly 64
+        /// for our downstream /64s but the shim itself stays general.
+        fn ip_addr_add(self: Pin<&mut Agent>, intf_name: &str, addr: &str, prefix_len: u8) -> bool;
+        fn ip_addr_del(self: Pin<&mut Agent>, intf_name: &str, addr: &str, prefix_len: u8) -> bool;
+
+        /// Read back the addresses currently configured on an interface,
+        /// each as `"<addr>/<prefix_len>"`.
+        fn ip_addrs(self: &Agent, intf_name: &str) -> Vec<String>;
+    }
+}
+
+pub use ffi::{Agent, new_agent};

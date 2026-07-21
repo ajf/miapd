@@ -1,0 +1,29 @@
+[package]
+name = "miapd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "miapd — DHCPv6 Prefix Delegation daemon for Arista EOS"
+
+[[bin]]
+name = "miapd"
+path = "src/main.rs"
+
+[features]
+sdk = ["miapd-eos/sdk"]
+
+[dependencies]
+miapd-core = { workspace = true }
+miapd-dhcp = { workspace = true }
+miapd-eos = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

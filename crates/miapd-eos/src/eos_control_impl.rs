@@ -1,0 +1,94 @@
+//! Composes [`SdkBackend`] (addressing, agent status/config) and
+//! [`EapiBackend`] (`ipv6 nd prefix`) into the single [`EosControl`] trait
+//! from `miapd-core` — design brief §5's "`EosControl` is a trait... The
+//! real implementation talks to the SDK ... and eAPI."
+
+use crate::eapi::EapiTransport;
+use crate::eapi_backend::EapiBackend;
+use crate::sdk_backend::SdkBackend;
+use async_trait::async_trait;
+use miapd_core::eos_control::EosControl;
+use miapd_core::error::EosError;
+use miapd_core::types::{
+    DownstreamInterface, DownstreamPrefix, PreferredLifetime, PrefixLen, ValidLifetime,
+};
+use std::net::Ipv6Addr;
+
+pub struct EosControlImpl<T: EapiTransport> {
+    sdk: SdkBackend,
+    eapi: EapiBackend<T>,
+}
+
+impl<T: EapiTransport> EosControlImpl<T> {
+    pub fn new(sdk: SdkBackend, eapi_transport: T) -> Self {
+        Self {
+            sdk,
+            eapi: EapiBackend::new(eapi_transport),
+        }
+    }
+}
+
+#[async_trait]
+impl<T: EapiTransport> EosControl for EosControlImpl<T> {
+    async fn add_address(
+        &self,
+        interface: &DownstreamInterface,
+        address: Ipv6Addr,
+        prefix_len: PrefixLen,
+    ) -> Result<(), EosError> {
+        self.sdk.add_address(interface, address, prefix_len).await
+    }
+
+    async fn remove_address(
+        &self,
+        interface: &DownstreamInterface,
+        address: Ipv6Addr,
+        prefix_len: PrefixLen,
+    ) -> Result<(), EosError> {
+        self.sdk
+            .remove_address(interface, address, prefix_len)
+            .await
+    }
+
+    async fn current_addresses(
+        &self,
+        interface: &DownstreamInterface,
+    ) -> Result<Vec<(Ipv6Addr, PrefixLen)>, EosError> {
+        self.sdk.current_addresses(interface).await
+    }
+
+    async fn set_nd_prefix(
+        &self,
+        interface: &DownstreamInterface,
+        prefix: DownstreamPrefix,
+        valid: ValidLifetime,
+        preferred: PreferredLifetime,
+    ) -> Result<(), EosError> {
+        self.eapi
+            .set_nd_prefix(interface, prefix, valid, preferred)
+            .await
+    }
+
+    async fn remove_nd_prefix(
+        &self,
+        interface: &DownstreamInterface,
+        prefix: DownstreamPrefix,
+    ) -> Result<(), EosError> {
+        self.eapi.remove_nd_prefix(interface, prefix).await
+    }
+
+    async fn current_nd_prefixes(
+        &self,
+        interface: &DownstreamInterface,
+    ) -> Result<Vec<(DownstreamPrefix, ValidLifetime, PreferredLifetime)>, EosError> {
+        self.eapi.current_nd_prefixes(interface).await
+    }
+
+    async fn status_set(&self, key: &str, value: &str) -> Result<(), EosError> {
+        self.sdk.status_set(key, value).await
+    }
+
+    async fn agent_option(&self, key: &str) -> Result<Option<String>, EosError> {
+        self.sdk.agent_option(key).await
+    }
+}

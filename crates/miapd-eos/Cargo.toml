@@ -1,0 +1,26 @@
+[package]
+name = "miapd-eos"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "miapd real EosControl impl: SDK backend + eAPI backend"
+
+[features]
+sdk = ["miapd-eos-sys/sdk"]
+
+[dependencies]
+miapd-core = { workspace = true }
+miapd-eos-sys = { workspace = true }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+ipnet = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+async-trait = { workspace = true }
+
+[dev-dependencies]
+rand = { workspace = true }

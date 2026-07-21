@@ -1,0 +1,7 @@
+/target
+/**/target
+*.swix
+*.rpm
+.DS_Store
+*.db
+*.sqlite

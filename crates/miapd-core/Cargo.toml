@@ -1,0 +1,19 @@
+[package]
+name = "miapd-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "miapd domain types: prefix planning, lease persistence, EOS control trait"
+
+[dependencies]
+ipnet = { workspace = true }
+thiserror = { workspace = true }
+rusqlite = { workspace = true }
+async-trait = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "macros"] }

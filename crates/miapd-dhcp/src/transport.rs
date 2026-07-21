@@ -1,0 +1,153 @@
+//! DHCPv6 UDP transport (design brief §8): client port 546, sending to
+//! `ff02::1:2` (All_DHCP_Relay_Agents_and_Servers) port 547, bound to the
+//! specific upstream interface — the destination is link-local multicast,
+//! so the interface scope matters.
+
+use async_trait::async_trait;
+use miapd_core::types::UpstreamInterface;
+use socket2::{Domain, Protocol, Socket, Type};
+use std::ffi::CString;
+use std::io;
+use std::net::{Ipv6Addr, SocketAddr, SocketAddrV6};
+use std::time::Duration;
+use tokio::net::UdpSocket;
+
+pub const CLIENT_PORT: u16 = dhcproto::v6::CLIENT_PORT;
+pub const SERVER_PORT: u16 = dhcproto::v6::SERVER_PORT;
+pub const ALL_DHCP_RELAY_AGENTS_AND_SERVERS: Ipv6Addr = Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 1, 2);
+
+#[async_trait]
+pub trait Dhcp6Transport: Send + Sync {
+    async fn send(&self, buf: &[u8]) -> io::Result<()>;
+
+    /// Wait up to `timeout` for the next datagram; `None` on timeout.
+    async fn recv(&self, timeout: Duration) -> io::Result<Option<Vec<u8>>>;
+}
+
+/// Real transport: a UDP socket bound to `upstream`'s link-layer scope,
+/// per design brief §8. `SO_BINDTODEVICE` scopes both send and receive to
+/// the interface; the destination address additionally carries the
+/// interface's scope id, since some stacks require it on the sockaddr for
+/// a link-local multicast send even with `SO_BINDTODEVICE` set.
+pub struct UdpTransport {
+    socket: UdpSocket,
+    dest: SocketAddrV6,
+}
+
+impl UdpTransport {
+    pub fn bind(interface: &UpstreamInterface) -> io::Result<Self> {
+        let name = interface.name().as_str();
+        let scope_id = interface_index(name)?;
+
+        let socket = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP))?;
+        socket.set_reuse_address(true)?;
+        socket.bind_device(Some(name.as_bytes()))?;
+        socket.bind(&SocketAddrV6::new(Ipv6Addr::UNSPECIFIED, CLIENT_PORT, 0, 0).into())?;
+        socket.set_nonblocking(true)?;
+
+        Ok(Self {
+            socket: UdpSocket::from_std(socket.into())?,
+            dest: SocketAddrV6::new(ALL_DHCP_RELAY_AGENTS_AND_SERVERS, SERVER_PORT, 0, scope_id),
+        })
+    }
+}
+
+fn interface_index(name: &str) -> io::Result<u32> {
+    let c_name = CString::new(name).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+    // Safety: `if_nametoindex` only reads `c_name` for the duration of the
+    // call; `c_name` is a valid NUL-terminated string until dropped.
+    let idx = unsafe { libc::if_nametoindex(c_name.as_ptr()) };
+    if idx == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(idx)
+    }
+}
+
+#[async_trait]
+impl Dhcp6Transport for UdpTransport {
+    async fn send(&self, buf: &[u8]) -> io::Result<()> {
+        self.socket.send_to(buf, SocketAddr::V6(self.dest)).await?;
+        Ok(())
+    }
+
+    async fn recv(&self, timeout: Duration) -> io::Result<Option<Vec<u8>>> {
+        let mut buf = vec![0u8; 1500];
+        match tokio::time::timeout(timeout, self.socket.recv(&mut buf)).await {
+            Ok(Ok(n)) => {
+                buf.truncate(n);
+                Ok(Some(buf))
+            }
+            Ok(Err(e)) => Err(e),
+            Err(_elapsed) => Ok(None),
+        }
+    }
+}
+
+/// Hardware-free transport for state-machine tests: a queue of canned
+/// inbound datagrams and a record of everything sent (design brief §16).
+#[derive(Default)]
+pub struct MockTransport {
+    outgoing: std::sync::Mutex<Vec<Vec<u8>>>,
+    incoming: std::sync::Mutex<std::collections::VecDeque<Vec<u8>>>,
+}
+
+impl MockTransport {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Queue a datagram to be returned by the next `recv`.
+    pub fn push_incoming(&self, datagram: Vec<u8>) {
+        self.incoming
+            .lock()
+            .expect("mock transport mutex poisoned")
+            .push_back(datagram);
+    }
+
+    /// Everything sent so far, in order.
+    pub fn sent(&self) -> Vec<Vec<u8>> {
+        self.outgoing
+            .lock()
+            .expect("mock transport mutex poisoned")
+            .clone()
+    }
+}
+
+#[async_trait]
+impl Dhcp6Transport for MockTransport {
+    async fn send(&self, buf: &[u8]) -> io::Result<()> {
+        self.outgoing
+            .lock()
+            .expect("mock transport mutex poisoned")
+            .push(buf.to_vec());
+        Ok(())
+    }
+
+    async fn recv(&self, _timeout: Duration) -> io::Result<Option<Vec<u8>>> {
+        Ok(self
+            .incoming
+            .lock()
+            .expect("mock transport mutex poisoned")
+            .pop_front())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn mock_transport_records_sends_and_replays_incoming() {
+        let transport = MockTransport::new();
+        transport.send(&[1, 2, 3]).await.unwrap();
+        assert_eq!(transport.sent(), vec![vec![1, 2, 3]]);
+
+        transport.push_incoming(vec![9, 9]);
+        let received = transport.recv(Duration::from_secs(1)).await.unwrap();
+        assert_eq!(received, Some(vec![9, 9]));
+
+        let empty = transport.recv(Duration::from_secs(1)).await.unwrap();
+        assert_eq!(empty, None);
+    }
+}

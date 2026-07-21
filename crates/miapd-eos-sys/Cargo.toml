@@ -1,0 +1,22 @@
+[package]
+name = "miapd-eos-sys"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "cxx bridge + C++ shim to the Arista EOS SDK"
+links = "miapd_eos_shim"
+
+[features]
+# Off by default so the workspace builds without the EOS SDK present.
+# Enable on-switch, with EOS_SDK_DIR pointing at the installed SDK
+# headers/libs (see docs/design.md §6, §15 and this crate's README).
+sdk = []
+
+[dependencies]
+cxx = { workspace = true }
+
+[build-dependencies]
+cxx-build = { workspace = true }
