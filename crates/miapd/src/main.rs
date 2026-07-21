@@ -73,7 +73,15 @@ async fn load_or_generate_duid(
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt::init();
+    // Default to debug: the daemon runs under EOS ProcMgr where setting
+    // RUST_LOG isn't practical, and stderr lands in /var/log/agents/
+    // where verbose logs are exactly what you want when looking.
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("debug")),
+        )
+        .init();
 
     let eos: Arc<dyn EosControl> = build_eos_control();
     let config = DaemonConfig::load(eos.as_ref())
