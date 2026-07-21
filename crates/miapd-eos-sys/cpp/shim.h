@@ -41,13 +41,14 @@
 
 namespace miapd::shim {
 
-class Agent : public eos::agent_handler {
+class Agent : public eos::agent_handler, public eos::ip_intf_handler {
  public:
   // Takes `sdk` as a plain pointer (owned by the process-lifetime static
-  // in shim.cc, not by Agent) specifically so `sdk->get_agent_mgr()` can
-  // be passed to the `agent_handler` base-class constructor: base classes
-  // initialize before any of Agent's own members, so this can't instead
-  // be a `sdk_` member used in Agent's own mem-initializer-list.
+  // in shim.cc, not by Agent) specifically so `sdk->get_agent_mgr()` /
+  // `sdk->get_ip_intf_mgr()` can be passed to the handler base-class
+  // constructors: base classes initialize before any of Agent's own
+  // members, so these can't instead be members used in Agent's own
+  // mem-initializer-list.
   explicit Agent(eos::sdk * sdk);
 
   // Enter the SDK's blocking main loop; call this from a dedicated
@@ -63,13 +64,25 @@ class Agent : public eos::agent_handler {
   rust::String agent_option(rust::Str name) const;
   void status_set(rust::Str key, rust::Str value);
 
+  // Diagnostics for the ip_intf surface (see eos/ip_intf.h):
+  // - `intf_exists`: whether the interface is known/usable for IP config.
+  // - `ip_addr_merge_mode`: whether this agent's address config merges
+  //   with other sources (CLI, other agents) or is arbitrated
+  //   replace-style by source priority (the default, false).
+  // - `watch_intf`: subscribe to on_ip_addr_add/on_ip_addr_del callbacks
+  //   for the interface — the authoritative "the write actually took
+  //   effect in Sysdb" signal, as opposed to polling ip_addrs().
+  bool intf_exists(rust::Str intf_name) const;
+  bool ip_addr_merge_mode(rust::Str intf_name) const;
+  void ip_addr_merge_mode_is(rust::Str intf_name, bool merge);
+  void watch_intf(rust::Str intf_name, bool watch);
+
   bool ip_addr_add(rust::Str intf_name, rust::Str addr, std::uint8_t prefix_len);
   bool ip_addr_del(rust::Str intf_name, rust::Str addr, std::uint8_t prefix_len);
   rust::Vec<rust::String> ip_addrs(rust::Str intf_name) const;
 
-  // eos::agent_handler overrides. Forward into the Rust callbacks
-  // declared in bridge.rs (`on_initialized`, `on_agent_enabled`,
-  // `on_agent_option`) rather than doing any real work here — keeps all
+  // Handler overrides. Forward into the Rust callbacks declared in
+  // bridge.rs rather than doing any real work here — keeps all
   // decision-making on the Rust side of the bridge. These always run on
   // the SDK's own thread (inside `run()`), so they don't need their own
   // `sdk_scoped_lock` (the SDK already holds it while dispatching
@@ -77,6 +90,8 @@ class Agent : public eos::agent_handler {
   void on_initialized() override;
   void on_agent_enabled(bool enabled) override;
   void on_agent_option(std::string const & name, std::string const & value) override;
+  void on_ip_addr_add(eos::intf_id_t intf, eos::ip_addr_mask_t const & addr) override;
+  void on_ip_addr_del(eos::intf_id_t intf, eos::ip_addr_mask_t const & addr) override;
 
  private:
   eos::sdk * sdk_;

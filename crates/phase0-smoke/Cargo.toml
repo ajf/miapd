@@ -17,6 +17,10 @@ path = "src/main.rs"
 name = "sdkbackend-smoke"
 path = "src/sdkbackend_smoke.rs"
 
+[[bin]]
+name = "eoscontrol-smoke"
+path = "src/eoscontrol_smoke.rs"
+
 [features]
 sdk = ["miapd-eos-sys/sdk", "miapd-eos/sdk"]
 
@@ -26,3 +30,4 @@ miapd-core = { workspace = true }
 miapd-eos = { workspace = true }
 tokio = { workspace = true }
 tracing-subscriber = { workspace = true }
+ipnet = { workspace = true }

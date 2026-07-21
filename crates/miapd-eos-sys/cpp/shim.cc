@@ -25,7 +25,10 @@ std::string to_std_string(rust::Str s) {
 }  // namespace
 
 Agent::Agent(eos::sdk * sdk)
-    : eos::agent_handler(sdk->get_agent_mgr()), sdk_(sdk), ip_intf_mgr_(sdk->get_ip_intf_mgr()) {}
+    : eos::agent_handler(sdk->get_agent_mgr()),
+      eos::ip_intf_handler(sdk->get_ip_intf_mgr()),
+      sdk_(sdk),
+      ip_intf_mgr_(sdk->get_ip_intf_mgr()) {}
 
 void Agent::run(rust::Vec<rust::String> args) {
   // Blocking: "will not return unless the agent is disabled or it
@@ -61,6 +64,30 @@ rust::String Agent::agent_option(rust::Str name) const {
 void Agent::status_set(rust::Str key, rust::Str value) {
   eos::sdk_scoped_lock lock;
   get_agent_mgr()->status_set(to_std_string(key), to_std_string(value));
+}
+
+bool Agent::intf_exists(rust::Str intf_name) const {
+  eos::sdk_scoped_lock lock;
+  eos::intf_id_t intf(to_std_string(intf_name));
+  return ip_intf_mgr_->exists(intf);
+}
+
+bool Agent::ip_addr_merge_mode(rust::Str intf_name) const {
+  eos::sdk_scoped_lock lock;
+  eos::intf_id_t intf(to_std_string(intf_name));
+  return ip_intf_mgr_->ip_addr_merge_mode(intf);
+}
+
+void Agent::ip_addr_merge_mode_is(rust::Str intf_name, bool merge) {
+  eos::sdk_scoped_lock lock;
+  eos::intf_id_t intf(to_std_string(intf_name));
+  ip_intf_mgr_->ip_addr_merge_mode_is(intf, merge);
+}
+
+void Agent::watch_intf(rust::Str intf_name, bool watch) {
+  eos::sdk_scoped_lock lock;
+  eos::intf_id_t intf(to_std_string(intf_name));
+  watch_ip_intf(intf, watch);
 }
 
 bool Agent::ip_addr_add(rust::Str intf_name, rust::Str addr, std::uint8_t prefix_len) {
@@ -116,6 +143,18 @@ void Agent::on_agent_enabled(bool enabled) {
 
 void Agent::on_agent_option(std::string const & name, std::string const & value) {
   miapd::shim::on_agent_option(name, value);
+}
+
+void Agent::on_ip_addr_add(eos::intf_id_t intf, eos::ip_addr_mask_t const & addr) {
+  miapd::shim::on_ip_addr_add(
+      intf.to_string(),
+      addr.addr().to_string() + "/" + std::to_string(addr.mask_length()));
+}
+
+void Agent::on_ip_addr_del(eos::intf_id_t intf, eos::ip_addr_mask_t const & addr) {
+  miapd::shim::on_ip_addr_del(
+      intf.to_string(),
+      addr.addr().to_string() + "/" + std::to_string(addr.mask_length()));
 }
 
 std::unique_ptr<Agent> new_agent(rust::Str name) {

@@ -16,7 +16,22 @@ use std::sync::{Mutex, OnceLock};
 pub enum AgentEvent {
     Initialized,
     Enabled(bool),
-    OptionChanged { name: String, value: String },
+    OptionChanged {
+        name: String,
+        value: String,
+    },
+    /// Sysdb applied an IP address on a watched interface (see
+    /// `Agent::watch_intf`) — the authoritative "the write actually took
+    /// effect" signal, as opposed to polling `ip_addrs`.
+    IpAddrAdded {
+        intf: String,
+        addr: String,
+    },
+    /// Sysdb removed an IP address on a watched interface.
+    IpAddrRemoved {
+        intf: String,
+        addr: String,
+    },
 }
 
 static EVENT_SENDER: OnceLock<Mutex<Sender<AgentEvent>>> = OnceLock::new();
@@ -54,12 +69,28 @@ fn on_agent_option(name: &str, value: &str) {
     });
 }
 
+fn on_ip_addr_add(intf: &str, addr: &str) {
+    send_event(AgentEvent::IpAddrAdded {
+        intf: intf.to_string(),
+        addr: addr.to_string(),
+    });
+}
+
+fn on_ip_addr_del(intf: &str, addr: &str) {
+    send_event(AgentEvent::IpAddrRemoved {
+        intf: intf.to_string(),
+        addr: addr.to_string(),
+    });
+}
+
 #[cxx::bridge(namespace = "miapd::shim")]
 mod ffi {
     extern "Rust" {
         fn on_initialized();
         fn on_agent_enabled(enabled: bool);
         fn on_agent_option(name: &str, value: &str);
+        fn on_ip_addr_add(intf: &str, addr: &str);
+        fn on_ip_addr_del(intf: &str, addr: &str);
     }
 
     unsafe extern "C++" {
@@ -86,6 +117,21 @@ mod ffi {
 
         /// Publish a `show daemon <name>` status field.
         fn status_set(self: Pin<&mut Agent>, key: &str, value: &str);
+
+        /// Whether `intf_name` is known/usable for IP configuration
+        /// (`ip_intf_mgr::exists`).
+        fn intf_exists(self: &Agent, intf_name: &str) -> bool;
+
+        /// Read/set whether this agent's address config merges with other
+        /// sources (CLI, other agents) or is arbitrated replace-style by
+        /// source priority — the default, `false` (see eos/ip_intf.h and
+        /// design brief §18's open question).
+        fn ip_addr_merge_mode(self: &Agent, intf_name: &str) -> bool;
+        fn ip_addr_merge_mode_is(self: Pin<&mut Agent>, intf_name: &str, merge: bool);
+
+        /// Subscribe/unsubscribe to `IpAddrAdded`/`IpAddrRemoved` events
+        /// for `intf_name`.
+        fn watch_intf(self: Pin<&mut Agent>, intf_name: &str, watch: bool);
 
         /// Idempotently add/remove an IPv6 address on an interface via
         /// `ip_intf_mgr`. `addr` is the address only (no prefix length);

@@ -22,9 +22,17 @@ pub trait EapiTransport: Send + Sync {
     async fn call(&self, body: &[u8]) -> Result<Vec<u8>, EosError>;
 }
 
-/// Speaks plain HTTP/1.1 over EOS's local eAPI Unix domain socket.
-/// Sends `Connection: close` so response framing is just "read until
-/// EOF" rather than needing full `Content-Length`/chunked parsing.
+/// Speaks plain **HTTP/1.0** over EOS's local eAPI Unix domain socket.
+///
+/// HTTP/1.0 rather than 1.1 is load-bearing, learned on real hardware:
+/// the on-switch eAPI endpoint is fronted by nginx, which answers a 1.1
+/// request with `Transfer-Encoding: chunked` + `Connection: keep-alive`
+/// (ignoring a `Connection: close` request header), breaking simple
+/// read-until-EOF framing; and half-closing the write side to signal
+/// request end makes it abort the connection without responding. A 1.0
+/// request forbids chunked responses and defaults to close-after-
+/// response, so writing the request (with `Content-Length`, no
+/// half-close) and reading to EOF is correct framing.
 pub struct UnixSocketTransport {
     path: PathBuf,
 }
@@ -45,11 +53,10 @@ impl EapiTransport for UnixSocketTransport {
             .map_err(|e| EosError::Eapi(format!("connecting to {}: {e}", self.path.display())))?;
 
         let request = format!(
-            "POST /command-api HTTP/1.1\r\n\
+            "POST /command-api HTTP/1.0\r\n\
              Host: localhost\r\n\
              Content-Type: application/json-rpc\r\n\
              Content-Length: {}\r\n\
-             Connection: close\r\n\
              \r\n",
             body.len()
         );
@@ -61,10 +68,10 @@ impl EapiTransport for UnixSocketTransport {
             .write_all(body)
             .await
             .map_err(|e| EosError::Eapi(format!("writing request body: {e}")))?;
-        stream
-            .shutdown()
-            .await
-            .map_err(|e| EosError::Eapi(format!("shutting down write half: {e}")))?;
+        // NB: no write-half shutdown — the server knows the request end
+        // from Content-Length, and nginx aborts on a half-closed client
+        // (see struct doc). It closes the connection after responding
+        // (HTTP/1.0), terminating the read below.
 
         let mut raw = Vec::new();
         stream
@@ -159,6 +166,37 @@ mod tests {
     use super::*;
     use tokio::net::UnixListener;
 
+    /// Read one HTTP request the way the real nginx front-end does:
+    /// headers until `\r\n\r\n`, then exactly `Content-Length` body bytes
+    /// — the client does NOT half-close to signal request end (nginx
+    /// aborts on that; see `UnixSocketTransport`'s doc).
+    async fn read_request(stream: &mut tokio::net::UnixStream) -> Vec<u8> {
+        let mut request = Vec::new();
+        let mut buf = [0u8; 1024];
+        let header_end = loop {
+            let n = stream.read(&mut buf).await.unwrap();
+            assert!(n > 0, "client closed before finishing the request");
+            request.extend_from_slice(&buf[..n]);
+            if let Some(pos) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos + 4;
+            }
+        };
+        let headers = String::from_utf8_lossy(&request[..header_end]).to_string();
+        let content_length: usize = headers
+            .lines()
+            .find_map(|l| l.strip_prefix("Content-Length: "))
+            .expect("request must carry Content-Length")
+            .trim()
+            .parse()
+            .unwrap();
+        while request.len() < header_end + content_length {
+            let n = stream.read(&mut buf).await.unwrap();
+            assert!(n > 0, "client closed mid-body");
+            request.extend_from_slice(&buf[..n]);
+        }
+        request
+    }
+
     #[tokio::test]
     async fn unix_socket_transport_frames_request_and_parses_response() {
         let socket_path = std::env::temp_dir().join(format!(
@@ -173,17 +211,16 @@ mod tests {
             let socket_path = socket_path.clone();
             async move {
                 let (mut stream, _) = listener.accept().await.unwrap();
-                let mut request = Vec::new();
-                stream.read_to_end(&mut request).await.unwrap();
+                let request = read_request(&mut stream).await;
 
                 let request_text = String::from_utf8_lossy(&request);
-                assert!(request_text.starts_with("POST /command-api HTTP/1.1\r\n"));
+                assert!(request_text.starts_with("POST /command-api HTTP/1.0\r\n"));
                 assert!(request_text.contains("Content-Length: "));
                 assert!(request_text.ends_with("{\"hello\":\"world\"}"));
 
                 let response_body = b"{\"ok\":true}";
                 let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
                     response_body.len()
                 );
                 stream.write_all(response.as_bytes()).await.unwrap();
@@ -214,12 +251,11 @@ mod tests {
             let socket_path = socket_path.clone();
             async move {
                 let (mut stream, _) = listener.accept().await.unwrap();
-                let mut request = Vec::new();
-                stream.read_to_end(&mut request).await.unwrap();
+                let _request = read_request(&mut stream).await;
 
                 let body = b"unauthorized";
                 let response = format!(
-                    "HTTP/1.1 401 Unauthorized\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    "HTTP/1.0 401 Unauthorized\r\nContent-Length: {}\r\n\r\n",
                     body.len()
                 );
                 stream.write_all(response.as_bytes()).await.unwrap();

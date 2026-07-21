@@ -82,6 +82,8 @@ pub struct SdkBackend {
     _agent: cxx::UniquePtr<Agent>,
     handle: AgentHandle,
     _run_thread: JoinHandle<()>,
+    // Post-initialization AgentEvents, claimable once via `take_events`.
+    events: std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<AgentEvent>>>,
 }
 
 /// How long to wait for `on_initialized` before giving up (§17 Phase 0
@@ -123,13 +125,15 @@ impl SdkBackend {
         }
         tracing::debug!("EOS SDK initialized");
 
-        // Log subsequent AgentEvents (on_agent_option changes,
-        // on_agent_enabled) in the background. Consuming them to drive
-        // runtime re-planning is design brief §12 follow-up work, not
-        // yet wired into the `Daemon`.
+        // Forward subsequent AgentEvents (option changes, enable/disable,
+        // watched-interface address applies) to whoever claims them via
+        // `take_events`, logging each along the way. The tokio channel is
+        // unbounded so this plain thread can send without a runtime.
+        let (event_tx, event_rx) = tokio::sync::mpsc::unbounded_channel();
         std::thread::spawn(move || {
             for event in rx {
                 tracing::debug!(?event, "EOS SDK agent event");
+                let _ = event_tx.send(event);
             }
         });
 
@@ -137,7 +141,15 @@ impl SdkBackend {
             _agent: agent,
             handle,
             _run_thread: run_thread,
+            events: std::sync::Mutex::new(Some(event_rx)),
         }
+    }
+
+    /// Claim the stream of post-initialization [`AgentEvent`]s (option
+    /// changes, enable/disable, watched-interface address applies).
+    /// Returns `None` if already claimed.
+    pub fn take_events(&self) -> Option<tokio::sync::mpsc::UnboundedReceiver<AgentEvent>> {
+        self.events.lock().expect("events mutex poisoned").take()
     }
 
     /// Run `f` against the agent on a blocking-pool thread, `.await`ing
@@ -162,9 +174,11 @@ impl SdkBackend {
         let intf = interface.name().as_str().to_string();
         let addr = address.to_string();
         let len = prefix_len.get();
+        tracing::debug!(%interface, %address, len, "ip_addr_add: issuing");
         let ok = self
             .call(move |agent| agent.ip_addr_add(&intf, &addr, len))
             .await?;
+        tracing::debug!(%interface, %address, len, ok, "ip_addr_add: returned");
         if ok {
             Ok(())
         } else {
@@ -183,9 +197,11 @@ impl SdkBackend {
         let intf = interface.name().as_str().to_string();
         let addr = address.to_string();
         let len = prefix_len.get();
+        tracing::debug!(%interface, %address, len, "ip_addr_del: issuing");
         let ok = self
             .call(move |agent| agent.ip_addr_del(&intf, &addr, len))
             .await?;
+        tracing::debug!(%interface, %address, len, ok, "ip_addr_del: returned");
         if ok {
             Ok(())
         } else {
@@ -201,10 +217,62 @@ impl SdkBackend {
     ) -> Result<Vec<(Ipv6Addr, PrefixLen)>, EosError> {
         let intf = interface.name().as_str().to_string();
         let raw = self.call(move |agent| agent.ip_addrs(&intf)).await?;
+        tracing::debug!(%interface, ?raw, "ip_addrs: returned");
         raw.into_iter()
             .map(|entry| parse_addr_mask(&entry))
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| EosError::Sdk(format!("parsing ip_addrs({interface}) entry: {e}")))
+    }
+
+    /// Whether `interface` is known/usable for IP configuration
+    /// (`ip_intf_mgr::exists`).
+    pub async fn interface_exists(
+        &self,
+        interface: &DownstreamInterface,
+    ) -> Result<bool, EosError> {
+        let intf = interface.name().as_str().to_string();
+        let exists = self.call(move |agent| agent.intf_exists(&intf)).await?;
+        tracing::debug!(%interface, exists, "intf_exists");
+        Ok(exists)
+    }
+
+    /// Read this agent's address merge mode for `interface` — `false`
+    /// (the EOS default) means replace-style arbitration by source
+    /// priority against CLI/other agents; `true` means merge.
+    pub async fn merge_mode(&self, interface: &DownstreamInterface) -> Result<bool, EosError> {
+        let intf = interface.name().as_str().to_string();
+        let merge = self
+            .call(move |agent| agent.ip_addr_merge_mode(&intf))
+            .await?;
+        tracing::debug!(%interface, merge, "ip_addr_merge_mode");
+        Ok(merge)
+    }
+
+    /// Set this agent's address merge mode for `interface` (design brief
+    /// §18's open question — see `merge_mode`).
+    pub async fn set_merge_mode(
+        &self,
+        interface: &DownstreamInterface,
+        merge: bool,
+    ) -> Result<(), EosError> {
+        let intf = interface.name().as_str().to_string();
+        tracing::debug!(%interface, merge, "ip_addr_merge_mode_is");
+        self.call(move |agent| agent.ip_addr_merge_mode_is(&intf, merge))
+            .await
+    }
+
+    /// Subscribe to `IpAddrAdded`/`IpAddrRemoved` events (via
+    /// [`Self::take_events`]) for `interface` — Sysdb's authoritative
+    /// signal that a write actually took effect, as opposed to polling
+    /// [`Self::current_addresses`].
+    pub async fn watch_interface(
+        &self,
+        interface: &DownstreamInterface,
+        watch: bool,
+    ) -> Result<(), EosError> {
+        let intf = interface.name().as_str().to_string();
+        tracing::debug!(%interface, watch, "watch_intf");
+        self.call(move |agent| agent.watch_intf(&intf, watch)).await
     }
 
     pub async fn status_set(&self, key: &str, value: &str) -> Result<(), EosError> {
@@ -214,8 +282,11 @@ impl SdkBackend {
     }
 
     pub async fn agent_option(&self, key: &str) -> Result<Option<String>, EosError> {
-        let key = key.to_string();
-        let value = self.call(move |agent| agent.agent_option(&key)).await?;
+        let key_owned = key.to_string();
+        let value = self
+            .call(move |agent| agent.agent_option(&key_owned))
+            .await?;
+        tracing::debug!(key, %value, "agent_option read");
         Ok(if value.is_empty() { None } else { Some(value) })
     }
 }
