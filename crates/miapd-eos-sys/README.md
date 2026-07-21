@@ -7,7 +7,7 @@ only the plain Rust surface in `src/bridge.rs`.
 
 ## Status: validated on real hardware
 
-The shim ran against a real switch (Arista DCS-7050SX3 family, EOS
+The shim ran against a real switch (Arista DCS-7050SX3-48YC12-F, EOS
 4.33.0F, EosSdk 2.23.1) over SSH, via the `bridge-smoke` binary in
 `crates/hw-smoke`:
 

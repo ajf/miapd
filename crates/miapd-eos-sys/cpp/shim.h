@@ -11,7 +11,7 @@
 // target switch, confirmed via `show version detail`), built in an
 // AlmaLinux 9.3 container matching the switch's glibc (2.34) and linked
 // against the switch's own /usr/lib64/libeos.so.2.23.1, then run on the
-// real 7060SX3-family switch over SSH.
+// real DCS-7050SX3-48YC12-F switch over SSH.
 //
 // Key findings from that on-hardware validation that shaped this file:
 //   - `eos::sdk`'s explicit-name constructor (`sdk(std::string const &
