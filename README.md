@@ -46,8 +46,17 @@ Kea DHCPv6-PD lab server:
   (available/installed/boot), the daemon runs from the RPM-installed
   `/usr/bin/miapd`, and redeploy cleanly replaces a prior version.
 
-Remaining work: runtime re-planning on agent-option changes, and a
-decision on `ip_addr_merge_mode` policy (design brief §18).
+- **Runtime re-planning** (design brief §12): agent-option changes apply
+  without a restart — added downstreams are planned from the current
+  lease, removed ones are deprecated and drained through the §9
+  migration machinery, invalid changes are rejected (published as
+  `last-error`, the old config keeps running), and client-affecting
+  changes (upstream interface, prefix hint, rapid-commit) rebuild the
+  DHCPv6 client in-process, resuming the persisted lease. All four
+  paths verified live on the switch.
+
+Remaining work: a decision on `ip_addr_merge_mode` policy (design
+brief §18).
 
 ## Layout
 

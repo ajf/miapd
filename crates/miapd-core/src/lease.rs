@@ -50,5 +50,11 @@ impl LeaseTimer {
 pub struct InFlightMigration {
     pub interface: crate::types::DownstreamInterface,
     pub old_prefix: crate::types::DownstreamPrefix,
+    /// The switch's own address in the old /64, captured at migration
+    /// start — the interface may since have left the config (runtime
+    /// downstream removal), so it can't be recomputed from config at
+    /// drain time. `None` only for records persisted before this field
+    /// existed.
+    pub switch_address: Option<std::net::Ipv6Addr>,
     pub deprecate_deadline: SystemTime,
 }

@@ -55,6 +55,7 @@ CREATE TABLE IF NOT EXISTS lease (
 CREATE TABLE IF NOT EXISTS migration (
     interface           TEXT NOT NULL,
     old_prefix          TEXT NOT NULL,
+    switch_address      TEXT,
     deprecate_deadline  INTEGER NOT NULL,
     PRIMARY KEY (interface, old_prefix)
 );
@@ -73,6 +74,9 @@ impl SqliteLeaseStore {
 
     fn from_connection(conn: Connection) -> Result<Self, StoreError> {
         conn.execute_batch(SCHEMA)?;
+        // Upgrade databases created before `switch_address` existed;
+        // "duplicate column name" on an already-current schema is fine.
+        let _ = conn.execute("ALTER TABLE migration ADD COLUMN switch_address TEXT", []);
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -200,17 +204,19 @@ impl LeaseStore for SqliteLeaseStore {
 
     fn load_migrations(&self) -> Result<Vec<InFlightMigration>, StoreError> {
         let conn = self.conn.lock().expect("lease store mutex poisoned");
-        let mut stmt =
-            conn.prepare("SELECT interface, old_prefix, deprecate_deadline FROM migration")?;
+        let mut stmt = conn.prepare(
+            "SELECT interface, old_prefix, switch_address, deprecate_deadline FROM migration",
+        )?;
         let rows = stmt.query_map([], |row| {
             let interface: String = row.get(0)?;
             let old_prefix: String = row.get(1)?;
-            let deadline: i64 = row.get(2)?;
-            Ok((interface, old_prefix, deadline))
+            let switch_address: Option<String> = row.get(2)?;
+            let deadline: i64 = row.get(3)?;
+            Ok((interface, old_prefix, switch_address, deadline))
         })?;
 
         rows.map(|r| {
-            let (interface, old_prefix, deadline) = r?;
+            let (interface, old_prefix, switch_address, deadline) = r?;
             let interface = InterfaceName::new(interface.clone())
                 .map(DownstreamInterface::new)
                 .map_err(|_| StoreError::Corrupt(format!("bad interface {interface:?}")))?;
@@ -219,9 +225,16 @@ impl LeaseStore for SqliteLeaseStore {
                 .map_err(|_| StoreError::Corrupt(format!("bad prefix {old_prefix:?}")))?;
             let old_prefix = DownstreamPrefix::new(net)
                 .map_err(|_| StoreError::Corrupt(format!("prefix {old_prefix:?} is not a /64")))?;
+            let switch_address = switch_address
+                .map(|raw| {
+                    raw.parse()
+                        .map_err(|_| StoreError::Corrupt(format!("bad switch address {raw:?}")))
+                })
+                .transpose()?;
             Ok(InFlightMigration {
                 interface,
                 old_prefix,
+                switch_address,
                 deprecate_deadline: Self::from_unix(deadline),
             })
         })
@@ -231,13 +244,15 @@ impl LeaseStore for SqliteLeaseStore {
     fn save_migration(&self, migration: &InFlightMigration) -> Result<(), StoreError> {
         let conn = self.conn.lock().expect("lease store mutex poisoned");
         conn.execute(
-            "INSERT INTO migration (interface, old_prefix, deprecate_deadline) \
-             VALUES (?1, ?2, ?3) \
+            "INSERT INTO migration (interface, old_prefix, switch_address, deprecate_deadline) \
+             VALUES (?1, ?2, ?3, ?4) \
              ON CONFLICT(interface, old_prefix) DO UPDATE SET \
+                switch_address = excluded.switch_address, \
                 deprecate_deadline = excluded.deprecate_deadline",
             (
                 migration.interface.name().as_str(),
                 migration.old_prefix.net().to_string(),
+                migration.switch_address.map(|a| a.to_string()),
                 Self::to_unix(migration.deprecate_deadline),
             ),
         )?;
@@ -379,6 +394,7 @@ mod tests {
         let migration = InFlightMigration {
             interface: interface.clone(),
             old_prefix,
+            switch_address: Some("2001:db8:abcd::1".parse().unwrap()),
             deprecate_deadline: UNIX_EPOCH + Duration::from_secs(1_700_001_000),
         };
         store.save_migration(&migration).unwrap();

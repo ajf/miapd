@@ -8,6 +8,7 @@ use crate::types::{
 };
 use async_trait::async_trait;
 use std::net::Ipv6Addr;
+use tokio::sync::mpsc;
 
 #[async_trait]
 pub trait EosControl: Send + Sync {
@@ -70,6 +71,22 @@ pub trait EosControl: Send + Sync {
 
     /// Read a `daemon` agent-option by name.
     async fn agent_option(&self, key: &str) -> Result<Option<String>, EosError>;
+
+    /// Claim the stream of agent-option change notifications (EOS fires
+    /// `on_agent_option` per changed option). Returns `None` if already
+    /// claimed — the stream has exactly one consumer, the daemon's run
+    /// loop, which reloads and re-plans on each change (design brief
+    /// §12: "Validate all options on load and on change").
+    fn take_option_changes(&self) -> Option<mpsc::UnboundedReceiver<AgentOptionChange>>;
+}
+
+/// One `daemon` agent-option change as reported by EOS. `value` is
+/// `None` when the option was unset (EOS reports that as an empty
+/// string; the backend maps it, matching [`EosControl::agent_option`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentOptionChange {
+    pub key: String,
+    pub value: Option<String>,
 }
 
 /// One operation recorded by [`MockEosControl`], for asserting the exact
@@ -114,12 +131,27 @@ type NdPrefixTable = std::collections::HashMap<
 
 /// Hardware-free `EosControl`: records every call in order and serves
 /// canned address/nd-prefix state, configurable per test.
-#[derive(Default)]
 pub struct MockEosControl {
     ops: std::sync::Mutex<Vec<EosOp>>,
     addresses: std::sync::Mutex<AddressTable>,
     nd_prefixes: std::sync::Mutex<NdPrefixTable>,
     agent_options: std::sync::Mutex<std::collections::HashMap<String, String>>,
+    option_change_tx: mpsc::UnboundedSender<AgentOptionChange>,
+    option_change_rx: std::sync::Mutex<Option<mpsc::UnboundedReceiver<AgentOptionChange>>>,
+}
+
+impl Default for MockEosControl {
+    fn default() -> Self {
+        let (option_change_tx, option_change_rx) = mpsc::unbounded_channel();
+        Self {
+            ops: std::sync::Mutex::default(),
+            addresses: std::sync::Mutex::default(),
+            nd_prefixes: std::sync::Mutex::default(),
+            agent_options: std::sync::Mutex::default(),
+            option_change_tx,
+            option_change_rx: std::sync::Mutex::new(Some(option_change_rx)),
+        }
+    }
 }
 
 impl MockEosControl {
@@ -165,6 +197,20 @@ impl MockEosControl {
             .lock()
             .expect("mock mutex poisoned")
             .insert(key.into(), value.into());
+    }
+
+    /// Change an option *at runtime*: update the stored value and emit an
+    /// [`AgentOptionChange`], mirroring EOS firing `on_agent_option` when
+    /// an operator edits `daemon` config. An empty value models `no
+    /// option <key>` (EOS reports unset as empty — see `agent_option`).
+    pub fn change_agent_option(&self, key: impl Into<String>, value: impl Into<String>) {
+        let key = key.into();
+        let value = value.into();
+        self.set_agent_option(key.clone(), value.clone());
+        let _ = self.option_change_tx.send(AgentOptionChange {
+            key,
+            value: (!value.is_empty()).then_some(value),
+        });
     }
 }
 
@@ -322,6 +368,13 @@ impl EosControl for MockEosControl {
             .get(key)
             .filter(|value| !value.is_empty())
             .cloned())
+    }
+
+    fn take_option_changes(&self) -> Option<mpsc::UnboundedReceiver<AgentOptionChange>> {
+        self.option_change_rx
+            .lock()
+            .expect("mock mutex poisoned")
+            .take()
     }
 }
 

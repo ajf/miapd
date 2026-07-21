@@ -6,7 +6,7 @@ mod daemon;
 mod mac;
 
 use crate::config::DaemonConfig;
-use crate::daemon::Daemon;
+use crate::daemon::{Daemon, RunExit};
 use anyhow::Context;
 use miapd_core::eos_control::EosControl;
 use miapd_core::lease_store::{LeaseStore, SqliteLeaseStore};
@@ -78,72 +78,95 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let eos: Arc<dyn EosControl> = build_eos_control();
-    let config = match DaemonConfig::load(eos.as_ref()).await {
-        Ok(config) => config,
-        Err(e) => {
-            // §12: publish validation errors via status_set so
-            // `show daemon miapd` shows the misconfig (the status
-            // persists across the ProcMgr restart this exit triggers).
-            let _ = eos
-                .status_set(
-                    &crate::daemon::StatusKey::LastError.key(),
-                    &format!("configuration error: {e}"),
-                )
-                .await;
-            return Err(e).context("loading daemon configuration");
-        }
-    };
-    tracing::info!(?config, "loaded configuration");
+    // Claimed once for the process lifetime — each rebuilt daemon below
+    // keeps consuming the same stream.
+    let mut option_changes = eos
+        .take_option_changes()
+        .expect("agent-option change stream already claimed");
 
     let store = Arc::new(open_lease_store()?);
 
-    let duid = load_or_generate_duid(store.as_ref(), &config.upstream_interface).await?;
-    let factory = MessageFactory {
-        client_duid: duid,
-        iaid: Iaid::new(1),
-        prefix_hint_len: config.prefix_hint_len,
-    };
+    // Each iteration builds a DHCPv6 client + daemon from freshly loaded
+    // config and runs until shutdown or a client-affecting option change
+    // (upstream interface, solicit parameters) forces a rebuild —
+    // downstream-only changes re-plan inside `Daemon::run` without ever
+    // getting here.
+    loop {
+        let config = match DaemonConfig::load(eos.as_ref()).await {
+            Ok(config) => config,
+            Err(e) => {
+                // §12: publish validation errors via status_set so
+                // `show daemon miapd` shows the misconfig (the status
+                // persists across the ProcMgr restart this exit triggers).
+                let _ = eos
+                    .status_set(
+                        &crate::daemon::StatusKey::LastError.key(),
+                        &format!("configuration error: {e}"),
+                    )
+                    .await;
+                return Err(e).context("loading daemon configuration");
+            }
+        };
+        tracing::info!(?config, "loaded configuration");
 
-    let dhcp_client = match store.load_lease()? {
-        Some(lease) => {
-            tracing::info!(prefix = %lease.delegated_prefix, "resuming persisted lease");
-            Dhcp6Client::resume(
-                factory,
-                miapd_dhcp::BoundLease {
-                    server_duid: lease.server_duid,
-                    prefix: lease.delegated_prefix,
-                    t1: lease.t1,
-                    t2: lease.t2,
-                    preferred_lifetime: lease.preferred_lifetime,
-                    valid_lifetime: lease.valid_lifetime,
-                    acquired_at: tokio::time::Instant::now(),
-                },
-            )
-        }
-        None => Dhcp6Client::new(factory),
-    };
+        let duid = load_or_generate_duid(store.as_ref(), &config.upstream_interface).await?;
+        let factory = MessageFactory {
+            client_duid: duid,
+            iaid: Iaid::new(1),
+            prefix_hint_len: config.prefix_hint_len,
+        };
 
-    let transport: Arc<dyn Dhcp6Transport> = Arc::new(
-        UdpTransport::bind(&config.upstream_interface).context("binding DHCPv6 UDP transport")?,
-    );
+        let dhcp_client = match store.load_lease()? {
+            Some(lease) => {
+                tracing::info!(prefix = %lease.delegated_prefix, "resuming persisted lease");
+                Dhcp6Client::resume(
+                    factory,
+                    miapd_dhcp::BoundLease {
+                        server_duid: lease.server_duid,
+                        prefix: lease.delegated_prefix,
+                        t1: lease.t1,
+                        t2: lease.t2,
+                        preferred_lifetime: lease.preferred_lifetime,
+                        valid_lifetime: lease.valid_lifetime,
+                        acquired_at: tokio::time::Instant::now(),
+                    },
+                )
+            }
+            None => Dhcp6Client::new(factory),
+        };
 
-    let (events_tx, events_rx) = mpsc::channel(16);
-    let (state_tx, state_rx) = watch::channel(miapd_dhcp::ClientStateName::Soliciting);
-    let dhcp_handle = tokio::spawn(dhcp_client.run(transport, events_tx, state_tx));
+        let transport: Arc<dyn Dhcp6Transport> = Arc::new(
+            UdpTransport::bind(&config.upstream_interface)
+                .context("binding DHCPv6 UDP transport")?,
+        );
 
-    let daemon = Daemon::new(config, eos, store);
-    daemon
-        .reconcile_startup()
-        .await
-        .context("startup reconciliation")?;
+        let (events_tx, events_rx) = mpsc::channel(16);
+        let (state_tx, state_rx) = watch::channel(miapd_dhcp::ClientStateName::Soliciting);
+        let dhcp_handle = tokio::spawn(dhcp_client.run(transport, events_tx, state_tx));
 
-    tokio::select! {
-        () = daemon.run(events_rx, state_rx) => {}
-        _ = tokio::signal::ctrl_c() => {
-            tracing::info!("received shutdown signal, stopping");
+        let daemon = Daemon::new(config, eos.clone(), store.clone());
+        daemon
+            .reconcile_startup()
+            .await
+            .context("startup reconciliation")?;
+
+        let exit = tokio::select! {
+            exit = daemon.run(events_rx, state_rx, &mut option_changes) => exit,
+            _ = tokio::signal::ctrl_c() => {
+                tracing::info!("received shutdown signal, stopping");
+                dhcp_handle.abort();
+                return Ok(());
+            }
+        };
+        // Make sure the old client (and its UDP socket, bound to the old
+        // upstream) is fully gone before building the next one.
+        dhcp_handle.abort();
+        let _ = dhcp_handle.await;
+        match exit {
+            RunExit::ReloadRequired => {
+                tracing::info!("client-affecting option changed; rebuilding DHCPv6 client");
+            }
+            RunExit::EventsClosed => return Ok(()),
         }
     }
-    dhcp_handle.abort();
-
-    Ok(())
 }

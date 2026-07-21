@@ -183,7 +183,7 @@ Configured under `daemon <name>` in running-config; read via `agent_option(name)
 - `max-drain-seconds` — cap on how long a deprecated prefix lingers before withdrawal.
 - Optional: `rapid-commit` (bool, default false), `status-verbosity`.
 
-Validate all options on load and on change; publish validation errors via `status_set` so `show daemon <name>` shows misconfig. Re-reading config at runtime must safely re-plan (add new downstreams, drain removed ones) rather than requiring a restart.
+Validate all options on load and on change; publish validation errors via `status_set` so `show daemon <name>` shows misconfig. Re-reading config at runtime must safely re-plan (add new downstreams, drain removed ones) rather than requiring a restart. *[implemented: `on_agent_option` events are coalesced (500 ms settle) into a full reload — downstream changes re-plan in place, invalid config is rejected with the old config kept running, and upstream/hint/rapid-commit changes rebuild the DHCPv6 client in-process without a process restart.]*
 
 Publish via `status_set`: current state (Bound/Renewing/…), delegated prefix, per-interface assigned /64 + lifetimes, last error, time of last renewal.
 
@@ -270,7 +270,9 @@ Every non-trivial task should end with the clippy/fmt/test gate green.
 
 - **SWIX packaging (§15):** container-built RPM + SWIX via `scripts/package-swix.sh`, install/replace/persist via `scripts/deploy-over-ssh.sh` — daemon verified bound running from the RPM-installed `/usr/bin/miapd`.
 
-**Remaining:** runtime re-plan on agent-option changes, and the `ip_addr_merge_mode` policy decision (§18).
+- **Runtime re-plan (§12):** option changes reload + validate in place — downstream additions install from the current lease, removals drain via the §9 migration machinery (with the switch address captured in the migration record, since the interface has left the config by drain time), invalid config is rejected and published as `last-error`, and client-affecting options rebuild the DHCPv6 client in-process (same PID, lease resumed). Verified live for all four paths.
+
+**Remaining:** the `ip_addr_merge_mode` policy decision (§18).
 
 ---
 

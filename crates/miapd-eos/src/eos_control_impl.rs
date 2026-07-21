@@ -7,11 +7,12 @@ use crate::eapi::EapiTransport;
 use crate::eapi_backend::EapiBackend;
 use crate::sdk_backend::SdkBackend;
 use async_trait::async_trait;
-use miapd_core::eos_control::EosControl;
+use miapd_core::eos_control::{AgentOptionChange, EosControl};
 use miapd_core::error::EosError;
 use miapd_core::types::{
     DownstreamInterface, DownstreamPrefix, PreferredLifetime, PrefixLen, ValidLifetime,
 };
+use miapd_eos_sys::AgentEvent;
 use std::net::Ipv6Addr;
 
 pub struct EosControlImpl<T: EapiTransport> {
@@ -94,5 +95,26 @@ impl<T: EapiTransport> EosControl for EosControlImpl<T> {
 
     async fn agent_option(&self, key: &str) -> Result<Option<String>, EosError> {
         self.sdk.agent_option(key).await
+    }
+
+    /// Claims the SDK backend's raw [`AgentEvent`] stream and forwards
+    /// just the `OptionChanged` events, mapping EOS's empty-string
+    /// "unset" convention to `None` (same as [`Self::agent_option`]).
+    fn take_option_changes(
+        &self,
+    ) -> Option<tokio::sync::mpsc::UnboundedReceiver<AgentOptionChange>> {
+        let mut events = self.sdk.take_events()?;
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Some(event) = events.recv().await {
+                if let AgentEvent::OptionChanged { name, value } = event {
+                    let _ = tx.send(AgentOptionChange {
+                        key: name,
+                        value: (!value.is_empty()).then_some(value),
+                    });
+                }
+            }
+        });
+        Some(rx)
     }
 }

@@ -99,7 +99,7 @@ pub struct DaemonConfig {
 impl DaemonConfig {
     /// Load and validate configuration from `daemon <name>` agent-options.
     /// Design brief §12: "Validate all options on load and on change."
-    pub async fn load(eos: &dyn EosControl) -> Result<Self, DaemonConfigError> {
+    pub async fn load<E: EosControl + ?Sized>(eos: &E) -> Result<Self, DaemonConfigError> {
         let upstream_raw = Self::required(eos, OptionKey::UpstreamInterface).await?;
         let upstream_interface = InterfaceName::new(upstream_raw.clone())
             .map(UpstreamInterface::new)
@@ -154,10 +154,24 @@ impl DaemonConfig {
         })
     }
 
-    async fn required(eos: &dyn EosControl, key: OptionKey) -> Result<String, DaemonConfigError> {
+    async fn required<E: EosControl + ?Sized>(
+        eos: &E,
+        key: OptionKey,
+    ) -> Result<String, DaemonConfigError> {
         eos.agent_option(key.as_str())
             .await?
             .ok_or(DaemonConfigError::Missing(key))
+    }
+
+    /// Whether moving from `self` to `other` changes something the
+    /// running DHCPv6 client is built on (its bound interface, its
+    /// solicit parameters) — those require tearing the client down and
+    /// rebuilding it, unlike downstream/drain changes which re-plan in
+    /// place.
+    pub fn requires_client_restart(&self, other: &Self) -> bool {
+        self.upstream_interface != other.upstream_interface
+            || self.prefix_hint_len != other.prefix_hint_len
+            || self.rapid_commit != other.rapid_commit
     }
 }
 

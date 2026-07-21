@@ -5,7 +5,7 @@
 
 use crate::config::DaemonConfig;
 use miapd_core::config::DownstreamConfig;
-use miapd_core::eos_control::EosControl;
+use miapd_core::eos_control::{AgentOptionChange, EosControl};
 use miapd_core::error::{EosError, PlanError, StoreError};
 use miapd_core::lease::{InFlightMigration, Lease};
 use miapd_core::lease_store::LeaseStore;
@@ -26,6 +26,34 @@ use tokio::sync::{mpsc, watch};
 const IAID: Iaid = Iaid::new(1);
 
 const DOWNSTREAM_PREFIX_LEN: PrefixLen = PrefixLen::SLASH64;
+
+/// How long to let a burst of agent-option change events settle before
+/// reloading config once — EOS fires `on_agent_option` per option, so an
+/// operator pasting a config block produces several in quick succession.
+const OPTION_SETTLE: Duration = Duration::from_millis(500);
+
+/// Why [`Daemon::run`] returned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunExit {
+    /// The DHCP event channel closed (the client task is gone —
+    /// shutdown, or end of a test).
+    EventsClosed,
+    /// A client-affecting agent-option changed: the caller must rebuild
+    /// the DHCPv6 client and a fresh `Daemon` from reloaded config.
+    ReloadRequired,
+}
+
+/// The outcome of one runtime agent-option reload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReloadOutcome {
+    /// Config unchanged, or invalid and rejected — nothing to do.
+    Unchanged,
+    /// Downstream/drain changes were applied in place.
+    Replanned,
+    /// The upstream interface or solicit parameters changed (see
+    /// [`RunExit::ReloadRequired`]).
+    ClientRestartRequired,
+}
 
 /// The closed set of `show daemon miapd` status fields this daemon
 /// publishes (design brief §12: "current state (Bound/Renewing/…),
@@ -193,6 +221,10 @@ impl<E: EosControl + ?Sized, S: LeaseStore + ?Sized> Daemon<E, S> {
             &humantime::format_rfc3339_seconds(SystemTime::now()).to_string(),
         )
         .await;
+        self.publish_downstream_plans(plans).await;
+    }
+
+    async fn publish_downstream_plans(&self, plans: &[DownstreamPlan]) {
         for plan in plans {
             self.publish(
                 StatusKey::Downstream(plan.interface.clone()),
@@ -294,6 +326,7 @@ impl<E: EosControl + ?Sized, S: LeaseStore + ?Sized> Daemon<E, S> {
             self.store.save_migration(&InFlightMigration {
                 interface: plan.interface.clone(),
                 old_prefix: plan.prefix,
+                switch_address: Some(plan.switch_address),
                 deprecate_deadline: deadline,
             })?;
         }
@@ -311,9 +344,14 @@ impl<E: EosControl + ?Sized, S: LeaseStore + ?Sized> Daemon<E, S> {
     }
 
     async fn drain_one(&self, migration: &InFlightMigration) -> Result<(), DaemonError> {
-        let address = self
-            .downstream_config_for(&migration.interface)
-            .map(|cfg| migration.old_prefix.host_address(cfg.host_offset));
+        // Prefer the address captured at migration start — the interface
+        // may have left the config since (runtime downstream removal),
+        // and its host offset may have changed. The config fallback only
+        // serves records persisted before `switch_address` existed.
+        let address = migration.switch_address.or_else(|| {
+            self.downstream_config_for(&migration.interface)
+                .map(|cfg| migration.old_prefix.host_address(cfg.host_offset))
+        });
         self.eos
             .remove_nd_prefix(&migration.interface, migration.old_prefix)
             .await?;
@@ -368,20 +406,156 @@ impl<E: EosControl + ?Sized, S: LeaseStore + ?Sized> Daemon<E, S> {
         Ok(())
     }
 
+    /// §12 "validate on change": re-read all agent-options after a
+    /// change notification. Invalid config is rejected (published as
+    /// `last-error`, old config keeps running); downstream/drain changes
+    /// re-plan in place; client-affecting changes are reported for the
+    /// caller to rebuild around.
+    async fn reload_config(&mut self) -> ReloadOutcome {
+        let new_config = match DaemonConfig::load(self.eos.as_ref()).await {
+            Ok(config) => config,
+            Err(e) => {
+                tracing::warn!(error = %e, "rejecting invalid runtime configuration change");
+                self.publish(StatusKey::LastError, &format!("configuration error: {e}"))
+                    .await;
+                return ReloadOutcome::Unchanged;
+            }
+        };
+        if new_config == self.config {
+            return ReloadOutcome::Unchanged;
+        }
+        let restart = self.config.requires_client_restart(&new_config);
+        tracing::info!(
+            ?new_config,
+            restart,
+            "applying runtime configuration change"
+        );
+        // Re-plan downstreams even when a client rebuild follows, so
+        // interfaces removed from config still get their drain started.
+        if let Err(e) = self.replan_downstreams(new_config).await {
+            tracing::error!(error = %e, "re-planning downstreams after config change");
+            self.publish(StatusKey::LastError, &e.to_string()).await;
+        }
+        if restart {
+            ReloadOutcome::ClientRestartRequired
+        } else {
+            ReloadOutcome::Replanned
+        }
+    }
+
+    /// Runtime downstream re-plan (§12): install newly configured
+    /// downstreams from the current lease, and drain removed ones
+    /// through the §9 migration machinery (deprecate now, withdraw
+    /// after the drain window).
+    async fn replan_downstreams(&mut self, new_config: DaemonConfig) -> Result<(), DaemonError> {
+        let old_config = std::mem::replace(&mut self.config, new_config);
+        let Some(lease) = self.store.load_lease()? else {
+            // Nothing installed yet — the next Acquired applies the new
+            // downstream set.
+            return Ok(());
+        };
+
+        let old_plans = PrefixPlanner::plan(
+            &lease.delegated_prefix,
+            &old_config.downstreams,
+            lease.valid_lifetime,
+            lease.preferred_lifetime,
+        )?;
+        let new_plans = PrefixPlanner::plan(
+            &lease.delegated_prefix,
+            &self.config.downstreams,
+            lease.valid_lifetime,
+            lease.preferred_lifetime,
+        )?;
+
+        // §9 ordering: install additions before touching removals.
+        for plan in &new_plans {
+            self.eos
+                .add_address(&plan.interface, plan.switch_address, DOWNSTREAM_PREFIX_LEN)
+                .await?;
+            self.eos
+                .set_nd_prefix(
+                    &plan.interface,
+                    plan.prefix,
+                    plan.valid_lifetime,
+                    plan.preferred_lifetime,
+                )
+                .await?;
+        }
+
+        let deprecated_valid = ValidLifetime(LifetimeSeconds::Finite(
+            self.config.max_drain.as_duration().as_secs() as u32,
+        ));
+        let deprecated_preferred = PreferredLifetime(LifetimeSeconds::Finite(0));
+        let deadline = SystemTime::now() + self.config.max_drain.as_duration();
+        for old_plan in &old_plans {
+            let keeps_prefix = new_plans.iter().any(|new_plan| {
+                new_plan.interface == old_plan.interface && new_plan.prefix == old_plan.prefix
+            });
+            if keeps_prefix {
+                // Same /64 still wanted; only the switch's own address
+                // may have moved (host-offset change) — drop the old one.
+                let keeps_address = new_plans.iter().any(|new_plan| {
+                    new_plan.interface == old_plan.interface
+                        && new_plan.switch_address == old_plan.switch_address
+                });
+                if !keeps_address {
+                    self.eos
+                        .remove_address(
+                            &old_plan.interface,
+                            old_plan.switch_address,
+                            DOWNSTREAM_PREFIX_LEN,
+                        )
+                        .await?;
+                }
+                continue;
+            }
+            self.eos
+                .set_nd_prefix(
+                    &old_plan.interface,
+                    old_plan.prefix,
+                    deprecated_valid,
+                    deprecated_preferred,
+                )
+                .await?;
+            self.store.save_migration(&InFlightMigration {
+                interface: old_plan.interface.clone(),
+                old_prefix: old_plan.prefix,
+                switch_address: Some(old_plan.switch_address),
+                deprecate_deadline: deadline,
+            })?;
+        }
+
+        for old_plan in &old_plans {
+            let interface_still_configured = new_plans
+                .iter()
+                .any(|new_plan| new_plan.interface == old_plan.interface);
+            if !interface_still_configured {
+                self.unpublish(StatusKey::Downstream(old_plan.interface.clone()))
+                    .await;
+            }
+        }
+        self.publish_downstream_plans(&new_plans).await;
+        Ok(())
+    }
+
     /// Run forever: apply DHCP lease events as they arrive, publish the
-    /// client's state transitions, and periodically check for migrations
-    /// whose drain deadline has elapsed. Returns when `dhcp_events`
-    /// closes (used in tests; the real daemon's channel never closes).
+    /// client's state transitions, reload config on agent-option
+    /// changes, and periodically check for migrations whose drain
+    /// deadline has elapsed. Returns when `dhcp_events` closes or a
+    /// client-affecting option changes (see [`RunExit`]).
     pub async fn run(
-        self,
+        mut self,
         mut dhcp_events: mpsc::Receiver<LeaseEvent>,
         mut state_rx: watch::Receiver<ClientStateName>,
-    ) {
+        option_changes: &mut mpsc::UnboundedReceiver<AgentOptionChange>,
+    ) -> RunExit {
         let mut drain_ticker = tokio::time::interval(Duration::from_secs(30));
         let initial_state = *state_rx.borrow_and_update();
         self.publish(StatusKey::State, &initial_state.to_string())
             .await;
         let mut state_alive = true;
+        let mut options_alive = true;
         loop {
             tokio::select! {
                 event = dhcp_events.recv() => {
@@ -392,7 +566,23 @@ impl<E: EosControl + ?Sized, S: LeaseStore + ?Sized> Daemon<E, S> {
                                 self.publish(StatusKey::LastError, &e.to_string()).await;
                             }
                         }
-                        None => return,
+                        None => return RunExit::EventsClosed,
+                    }
+                }
+                change = option_changes.recv(), if options_alive => {
+                    match change {
+                        Some(change) => {
+                            tracing::info!(key = %change.key, value = ?change.value, "agent-option changed");
+                            // EOS fires one event per option, so a pasted
+                            // config block arrives as a burst — let it
+                            // settle, then coalesce into a single reload.
+                            tokio::time::sleep(OPTION_SETTLE).await;
+                            while option_changes.try_recv().is_ok() {}
+                            if self.reload_config().await == ReloadOutcome::ClientRestartRequired {
+                                return RunExit::ReloadRequired;
+                            }
+                        }
+                        None => options_alive = false,
                     }
                 }
                 changed = state_rx.changed(), if state_alive => {
@@ -595,6 +785,9 @@ mod tests {
             .save_migration(&InFlightMigration {
                 interface: iface("Ethernet1"),
                 old_prefix,
+                // Legacy record shape: no captured address, so the drain
+                // must fall back to computing it from config.
+                switch_address: None,
                 deprecate_deadline: SystemTime::now() - Duration::from_secs(1),
             })
             .unwrap();
@@ -615,6 +808,7 @@ mod tests {
             .save_migration(&InFlightMigration {
                 interface: iface("Ethernet1"),
                 old_prefix,
+                switch_address: Some("2001:db8:abcd::1".parse().unwrap()),
                 deprecate_deadline: SystemTime::now() + Duration::from_secs(3600),
             })
             .unwrap();
@@ -714,5 +908,193 @@ mod tests {
             })
             .collect();
         assert_eq!(deleted, vec!["downstream:Ethernet1".to_string()]);
+    }
+
+    /// Seed the mock's agent-options to describe `test_config`, ready to
+    /// be mutated by runtime-reload tests.
+    fn seed_test_options(eos: &MockEosControl) {
+        eos.set_agent_option("upstream-interface", "Ethernet49");
+        eos.set_agent_option("prefix-hint-length", "56");
+        eos.set_agent_option("downstream", "Ethernet1:0:1");
+    }
+
+    #[tokio::test]
+    async fn runtime_downstream_addition_is_planned_in_place() {
+        let mut d = daemon(test_config(3600));
+        seed_test_options(&d.eos);
+        d.on_lease_event(LeaseEvent::Acquired(snapshot("2001:db8:abcd::/56", 3600)))
+            .await
+            .unwrap();
+        let before = d.eos.ops().len();
+
+        d.eos
+            .set_agent_option("downstream", "Ethernet1:0:1,Ethernet2:1:beef");
+        assert_eq!(d.reload_config().await, ReloadOutcome::Replanned);
+
+        let ops = config_ops(d.eos.ops().split_off(before));
+        let new_addr: Ipv6Addr = "2001:db8:abcd:1::beef".parse().unwrap();
+        assert!(ops.iter().any(|op| matches!(op,
+            EosOp::AddAddress { interface, address, .. }
+                if *interface == iface("Ethernet2") && *address == new_addr
+        )));
+        assert!(
+            !ops.iter().any(|op| matches!(
+                op,
+                EosOp::RemoveAddress { .. } | EosOp::RemoveNdPrefix { .. }
+            )),
+            "adding a downstream must not remove anything"
+        );
+        assert!(
+            status_sets(d.eos.ops().split_off(before))
+                .iter()
+                .any(|(k, _)| k == "downstream:Ethernet2")
+        );
+        assert_eq!(d.config.downstreams.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn runtime_downstream_removal_deprecates_then_drains() {
+        let mut config = test_config(3600);
+        config.downstreams.push(DownstreamConfig {
+            interface: iface("Ethernet2"),
+            prefix_offset: PrefixOffset::new(1),
+            host_offset: HostOffset::new(0xbeef),
+        });
+        let mut d = daemon(config);
+        seed_test_options(&d.eos);
+        d.on_lease_event(LeaseEvent::Acquired(snapshot("2001:db8:abcd::/56", 3600)))
+            .await
+            .unwrap();
+        let before = d.eos.ops().len();
+
+        // Options now describe only Ethernet1, with an immediate drain
+        // window so the withdrawal can be observed in-test.
+        d.eos.set_agent_option("max-drain-seconds", "0");
+        assert_eq!(d.reload_config().await, ReloadOutcome::Replanned);
+
+        let old_prefix = DownstreamPrefix::new("2001:db8:abcd:1::/64".parse().unwrap()).unwrap();
+        let ops = config_ops(d.eos.ops().split_off(before));
+        assert!(
+            ops.iter().any(|op| matches!(op,
+                EosOp::SetNdPrefix { interface, prefix, preferred, .. }
+                    if *interface == iface("Ethernet2")
+                        && *prefix == old_prefix
+                        && *preferred == PreferredLifetime(LifetimeSeconds::Finite(0))
+            )),
+            "removed downstream must be deprecated (preferred 0)"
+        );
+        let migrations = d.store.load_migrations().unwrap();
+        assert_eq!(migrations.len(), 1);
+        assert_eq!(
+            migrations[0].switch_address,
+            Some("2001:db8:abcd:1::beef".parse().unwrap())
+        );
+
+        // The drain must remove the address even though Ethernet2 is no
+        // longer configured — that's what the captured address is for.
+        d.drain_migrations().await.unwrap();
+        let ops = config_ops(d.eos.ops());
+        let old_addr: Ipv6Addr = "2001:db8:abcd:1::beef".parse().unwrap();
+        assert!(ops.iter().any(|op| matches!(op,
+            EosOp::RemoveNdPrefix { interface, prefix }
+                if *interface == iface("Ethernet2") && *prefix == old_prefix
+        )));
+        assert!(ops.iter().any(|op| matches!(op,
+            EosOp::RemoveAddress { interface, address, .. }
+                if *interface == iface("Ethernet2") && *address == old_addr
+        )));
+        assert!(d.store.load_migrations().unwrap().is_empty());
+
+        let deleted: Vec<String> = d
+            .eos
+            .ops()
+            .into_iter()
+            .filter_map(|op| match op {
+                EosOp::StatusDel { key } => Some(key),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(deleted, vec!["downstream:Ethernet2".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn runtime_host_offset_change_swaps_switch_address() {
+        let mut d = daemon(test_config(3600));
+        seed_test_options(&d.eos);
+        d.on_lease_event(LeaseEvent::Acquired(snapshot("2001:db8:abcd::/56", 3600)))
+            .await
+            .unwrap();
+        let before = d.eos.ops().len();
+
+        d.eos.set_agent_option("downstream", "Ethernet1:0:2");
+        assert_eq!(d.reload_config().await, ReloadOutcome::Replanned);
+
+        let ops = config_ops(d.eos.ops().split_off(before));
+        assert!(ops.iter().any(|op| matches!(op,
+            EosOp::AddAddress { address, .. }
+                if *address == "2001:db8:abcd::2".parse::<Ipv6Addr>().unwrap()
+        )));
+        assert!(ops.iter().any(|op| matches!(op,
+            EosOp::RemoveAddress { address, .. }
+                if *address == "2001:db8:abcd::1".parse::<Ipv6Addr>().unwrap()
+        )));
+        assert!(
+            !ops.iter()
+                .any(|op| matches!(op, EosOp::RemoveNdPrefix { .. })),
+            "the /64 didn't change, so its RA prefix must stay"
+        );
+        assert!(
+            d.store.load_migrations().unwrap().is_empty(),
+            "same-prefix address swap needs no drain"
+        );
+    }
+
+    #[tokio::test]
+    async fn runtime_upstream_change_requires_client_restart() {
+        let mut d = daemon(test_config(3600));
+        seed_test_options(&d.eos);
+
+        d.eos.set_agent_option("upstream-interface", "Ethernet50");
+        assert_eq!(
+            d.reload_config().await,
+            ReloadOutcome::ClientRestartRequired
+        );
+    }
+
+    #[tokio::test]
+    async fn invalid_runtime_change_is_rejected_and_published() {
+        let mut d = daemon(test_config(3600));
+        seed_test_options(&d.eos);
+
+        d.eos
+            .set_agent_option("downstream", "not-a-downstream-spec");
+        assert_eq!(d.reload_config().await, ReloadOutcome::Unchanged);
+
+        assert_eq!(d.config, test_config(3600), "old config must keep running");
+        assert!(
+            status_sets(d.eos.ops())
+                .iter()
+                .any(|(k, v)| k == "last-error" && v.contains("configuration error")),
+            "the rejection must be visible in show daemon miapd"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn run_exits_for_rebuild_on_client_affecting_change() {
+        let eos = Arc::new(MockEosControl::new());
+        seed_test_options(&eos);
+        let mut option_rx = eos.take_option_changes().unwrap();
+        let d = Daemon::new(
+            test_config(3600),
+            eos.clone(),
+            Arc::new(MockLeaseStore::default()),
+        );
+
+        let (_events_tx, events_rx) = mpsc::channel(4);
+        let (_state_tx, state_rx) = watch::channel(ClientStateName::Soliciting);
+        eos.change_agent_option("upstream-interface", "Ethernet50");
+
+        let exit = d.run(events_rx, state_rx, &mut option_rx).await;
+        assert_eq!(exit, RunExit::ReloadRequired);
     }
 }
