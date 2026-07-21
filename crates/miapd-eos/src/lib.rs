@@ -5,7 +5,7 @@
 //! The `eapi` module and `EapiBackend` need no EOS SDK and are fully
 //! tested here. `sdk_backend` and `eos_control_impl` need the real EOS
 //! SDK (via `miapd-eos-sys`'s `sdk` feature) and are gated accordingly —
-//! see `sdk_backend`'s module doc for what Phase 0 validated on real
+//! see `sdk_backend`'s module doc for what was validated on real
 //! hardware.
 
 pub mod eapi;

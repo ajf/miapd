@@ -15,7 +15,7 @@
 //!
 //! Agent-options: `interface` (a scratch interface), `address` (an IPv6
 //! address to add/remove on it), and later `proceed` (any value) to
-//! trigger the delete phase.
+//! trigger the delete step.
 
 #[cfg(feature = "sdk")]
 mod smoke {
@@ -134,7 +134,7 @@ mod smoke {
             eprintln!("[sdkbackend-smoke] watch_interface failed: {e}");
         }
 
-        // Phase 1: add, then confirm via event/poll with deadline.
+        // Step 1: add, then confirm via event/poll with deadline.
         let add_result = sdk.add_address(&iface, addr, prefix_len).await;
         eprintln!("[sdkbackend-smoke] add_address -> {add_result:?}");
         let add_confirm = confirm(&sdk, &mut events, &iface, addr, true).await;
@@ -147,7 +147,7 @@ mod smoke {
         // externally (`show ipv6 interface <intf>`) before deletion.
         let _ = sdk
             .status_set(
-                "phase",
+                "progress",
                 "address-installed — verify externally, then set `option proceed value go`",
             )
             .await;
@@ -159,7 +159,7 @@ mod smoke {
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
 
-        // Phase 2: delete, confirm the same way.
+        // Step 2: delete, confirm the same way.
         let del_result = sdk.remove_address(&iface, addr, prefix_len).await;
         eprintln!("[sdkbackend-smoke] remove_address -> {del_result:?}");
         let del_confirm = confirm(&sdk, &mut events, &iface, addr, false).await;
@@ -168,7 +168,7 @@ mod smoke {
             .status_set("del", &format!("{del_result:?}; confirmed: {del_confirm}"))
             .await;
 
-        let _ = sdk.status_set("phase", "done").await;
+        let _ = sdk.status_set("progress", "done").await;
         eprintln!("[sdkbackend-smoke] done, idling");
         std::future::pending::<()>().await;
     }

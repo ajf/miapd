@@ -1,5 +1,5 @@
-// Verified against the real EosSdk v2.23.1 headers during Phase 0 — see
-// shim.h for what changed from the pre-Phase-0 draft and why.
+// Verified against the real EosSdk v2.23.1 headers and on real hardware
+// — see shim.h for the findings that shaped this file.
 
 #include "miapd-eos-sys/cpp/shim.h"
 
@@ -34,8 +34,8 @@ void Agent::run(rust::Vec<rust::String> args) {
   // Blocking: "will not return unless the agent is disabled or it
   // explicitly calls the agent_mgr's exit()" (eos/sdk.h).
   //
-  // main_loop asserts internally on an empty/null argv — confirmed
-  // during Phase 0 (passing (0, nullptr) aborts inside
+  // main_loop asserts internally on an empty/null argv — confirmed on
+  // real hardware (passing (0, nullptr) aborts inside
   // eos::sdk::SdkImpl::main_loop with SIGABRT) — so build a real argv
   // from this process's own args instead.
   std::vector<std::string> owned;

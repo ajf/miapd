@@ -365,6 +365,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "hw-smoke"
+version = "0.1.0"
+dependencies = [
+ "ipnet",
+ "miapd-core",
+ "miapd-eos",
+ "miapd-eos-sys",
+ "tokio",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "icu_collections"
 version = "2.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -701,18 +713,6 @@ name = "percent-encoding"
 version = "2.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
-
-[[package]]
-name = "phase0-smoke"
-version = "0.1.0"
-dependencies = [
- "ipnet",
- "miapd-core",
- "miapd-eos",
- "miapd-eos-sys",
- "tokio",
- "tracing-subscriber",
-]
 
 [[package]]
 name = "pin-project-lite"

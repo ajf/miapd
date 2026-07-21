@@ -39,7 +39,7 @@ name = "miapd-eos-sys"
 
 [[licenses.exceptions]]
 allow = ["GPL-3.0-or-later"]
-name = "phase0-smoke"
+name = "hw-smoke"
 
 [bans]
 multiple-versions = "warn"

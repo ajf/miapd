@@ -2,7 +2,7 @@
 //! only plain strings/bools/vectors — all EOS SDK type mapping happens in
 //! `cpp/shim.cc`, which is the only file that touches the SDK's C++ API
 //! directly (see `cpp/shim.h` for why, and this crate's README for the
-//! Phase 0 validation this needs before anything is built on top of it).
+//! on-hardware validation behind it).
 
 use std::sync::mpsc::Sender;
 use std::sync::{Mutex, OnceLock};
@@ -107,8 +107,9 @@ mod ffi {
         /// dedicated thread (design brief §6). `args` should be this
         /// process's own `argc`/`argv` (e.g. `std::env::args().collect()`)
         /// — the SDK's `main_loop` asserts on an empty argv internally
-        /// (confirmed the hard way during Phase 0: `main_loop(0, nullptr)`
-        /// aborts with SIGABRT inside `eos::sdk::SdkImpl::main_loop`).
+        /// (confirmed the hard way on real hardware: `main_loop(0,
+        /// nullptr)` aborts with SIGABRT inside
+        /// `eos::sdk::SdkImpl::main_loop`).
         fn run(self: Pin<&mut Agent>, args: Vec<String>);
         fn stop(self: Pin<&mut Agent>);
 
@@ -153,7 +154,7 @@ pub use ffi::{Agent, new_agent};
 // mechanism (eos/sdk.h) for safely calling into manager objects from a
 // thread other than the one running `main_loop`. `run()` itself must only
 // ever be invoked from the single dedicated thread that owns it; callers
-// are responsible for that invariant (see phase0-smoke's `AgentHandle` for
+// are responsible for that invariant (see hw-smoke's `AgentHandle` for
 // the pattern).
 unsafe impl Send for Agent {}
 unsafe impl Sync for Agent {}

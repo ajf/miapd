@@ -10,7 +10,7 @@
 //! `status_set` and printed to stderr.
 //!
 //! Agent-options: `interface`, `address` (as in sdkbackend-smoke), and
-//! `proceed` (any value) to trigger the teardown phase.
+//! `proceed` (any value) to trigger the teardown step.
 
 #[cfg(feature = "sdk")]
 mod smoke {
@@ -77,7 +77,7 @@ mod smoke {
 
         let _ = eos
             .status_set(
-                "phase",
+                "progress",
                 "installed — verify externally, then set `option proceed value go`",
             )
             .await;
@@ -107,7 +107,7 @@ mod smoke {
             .status_set("nd_after_teardown", &format!("{nd_after:?}"))
             .await;
 
-        let _ = eos.status_set("phase", "done").await;
+        let _ = eos.status_set("progress", "done").await;
         eprintln!("[eoscontrol-smoke] done, idling");
         std::future::pending::<()>().await;
     }

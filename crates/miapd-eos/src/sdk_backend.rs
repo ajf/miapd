@@ -1,11 +1,11 @@
 //! The SDK half of `EosControl` (design brief §10): interface addressing
 //! plus agent status/config, via the `miapd-eos-sys` cxx bridge.
 //!
-//! Validated end-to-end on real hardware during Phase 0 (design brief
-//! §17, 2026-07-21 — see `crates/miapd-eos-sys/README.md` and
-//! `crates/phase0-smoke`). Ports the `AgentHandle` pattern validated
-//! there: a dedicated OS thread runs `Agent::run()` (the SDK's blocking
-//! main loop) while every other call goes through
+//! Validated end-to-end on real hardware (2026-07-21 — see
+//! `crates/miapd-eos-sys/README.md` and `crates/hw-smoke`). Ports the
+//! `AgentHandle` pattern validated there: a dedicated OS thread runs
+//! `Agent::run()` (the SDK's blocking main loop) while every other call
+//! goes through
 //! `tokio::task::spawn_blocking`, `.await`ed before returning, so the
 //! raw pointer inside never outlives the `Agent` it points into (the
 //! `.await` ties its lifetime back to `&self`'s borrow).
@@ -86,10 +86,11 @@ pub struct SdkBackend {
     events: std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<AgentEvent>>>,
 }
 
-/// How long to wait for `on_initialized` before giving up (§17 Phase 0
-/// found calling agent_mgr/ip_intf_mgr methods before that event fires
-/// silently no-ops rather than erroring — eos/agent.h warns "should not
-/// be called before this event" but doesn't say what happens if you do).
+/// How long to wait for `on_initialized` before giving up. On-hardware
+/// testing found calling agent_mgr/ip_intf_mgr methods before that event
+/// fires silently no-ops rather than erroring — eos/agent.h warns
+/// "should not be called before this event" but doesn't say what happens
+/// if you do.
 const INITIALIZED_TIMEOUT: Duration = Duration::from_secs(30);
 
 impl SdkBackend {

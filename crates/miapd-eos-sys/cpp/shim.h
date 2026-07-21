@@ -8,13 +8,12 @@
 //
 // Verified against the real EosSdk v2.23.1 headers (github.com/
 // aristanetworks/EosSdk, tag v2.23.1 — the exact version installed on the
-// target switch, confirmed via `show version detail`) during Phase 0
-// (docs/design.md §6, §17), built in an AlmaLinux 9.3 container matching
-// the switch's glibc (2.34) and linked against the switch's own
-// /usr/lib64/libeos.so.2.23.1, then run on the real 7060SX3-family switch
-// over SSH.
+// target switch, confirmed via `show version detail`), built in an
+// AlmaLinux 9.3 container matching the switch's glibc (2.34) and linked
+// against the switch's own /usr/lib64/libeos.so.2.23.1, then run on the
+// real 7060SX3-family switch over SSH.
 //
-// Key findings from Phase 0 that shaped this file:
+// Key findings from that on-hardware validation that shaped this file:
 //   - `eos::sdk`'s explicit-name constructor (`sdk(std::string const &
 //     name)`) is what ties this process to the `daemon <name>` config —
 //     not a constructor parameter on `Agent`/`agent_handler` itself.
@@ -24,8 +23,8 @@
 //     main_loop(argc, argv)`.
 //   - `eos::sdk_scoped_lock` is the SDK's own documented mechanism for
 //     safely calling into manager objects from a thread other than the
-//     one running `main_loop` (see eos/sdk.h) — this resolves the
-//     cross-thread dispatch question the pre-Phase-0 draft of this file
+//     one running `main_loop` (see eos/sdk.h) — this resolved the
+//     cross-thread dispatch question an earlier draft of this file
 //     flagged as unresolved.
 
 #include <cstdint>
