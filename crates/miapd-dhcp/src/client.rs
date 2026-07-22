@@ -3,7 +3,7 @@
 //! without I/O), driven by a thin async loop that owns the real
 //! transport and timers.
 
-use crate::message::{Dhcp6MessageExt, IaPdLease, MessageFactory};
+use crate::message::{Dhcp6MessageExt, IaPdLease, MessageFactory, ServerResponse};
 use crate::retransmit::{RetransmitParams, RetransmitTimer};
 use crate::transport::Dhcp6Transport;
 use dhcproto::v6::{self, MessageType};
@@ -379,6 +379,7 @@ impl Dhcp6Client {
         &mut self,
         transport: &dyn Dhcp6Transport,
         events: &mpsc::Sender<LeaseEvent>,
+        response_tx: &watch::Sender<Option<ServerResponse>>,
         mut timer: RetransmitTimer,
     ) -> PhaseOutcome {
         let phase_start = Instant::now();
@@ -397,6 +398,9 @@ impl Dhcp6Client {
             match transport.recv(timer.current()).await {
                 Ok(Some(bytes)) => {
                     if let Ok(reply) = v6::Message::decode(&mut Decoder::new(&bytes)) {
+                        if let Some(response) = ServerResponse::describe(&reply) {
+                            let _ = response_tx.send(Some(response));
+                        }
                         if let StepOutcome::Transition { next, event } = self.on_message(&reply) {
                             self.state = next;
                             if let Some(event) = event {
@@ -428,6 +432,7 @@ impl Dhcp6Client {
         transport: Arc<dyn Dhcp6Transport>,
         events: mpsc::Sender<LeaseEvent>,
         state_tx: watch::Sender<ClientStateName>,
+        response_tx: watch::Sender<Option<ServerResponse>>,
     ) -> ! {
         loop {
             let name = self.state.name();
@@ -446,6 +451,7 @@ impl Dhcp6Client {
                     self.run_phase(
                         transport.as_ref(),
                         &events,
+                        &response_tx,
                         RetransmitTimer::new(RetransmitParams::SOLICIT),
                     )
                     .await;
@@ -455,6 +461,7 @@ impl Dhcp6Client {
                         .run_phase(
                             transport.as_ref(),
                             &events,
+                            &response_tx,
                             RetransmitTimer::new(RetransmitParams::REQUEST),
                         )
                         .await
@@ -474,6 +481,7 @@ impl Dhcp6Client {
                         .run_phase(
                             transport.as_ref(),
                             &events,
+                            &response_tx,
                             RetransmitTimer::new(RetransmitParams::renew(mrd)),
                         )
                         .await
@@ -489,6 +497,7 @@ impl Dhcp6Client {
                         .run_phase(
                             transport.as_ref(),
                             &events,
+                            &response_tx,
                             RetransmitTimer::new(RetransmitParams::rebind(mrd)),
                         )
                         .await
@@ -787,9 +796,10 @@ mod tests {
 
         let (tx, mut rx) = mpsc::channel(8);
         let (state_tx, state_rx) = watch::channel(ClientStateName::Soliciting);
+        let (response_tx, response_rx) = watch::channel(None);
         let client = Dhcp6Client::new(factory());
         let transport: Arc<dyn Dhcp6Transport> = mock.clone();
-        let handle = tokio::spawn(client.run(transport, tx, state_tx));
+        let handle = tokio::spawn(client.run(transport, tx, state_tx, response_tx));
 
         let event = tokio::time::timeout(StdDuration::from_secs(2), rx.recv())
             .await
@@ -813,6 +823,17 @@ mod tests {
         })
         .await
         .expect("client never reported Bound");
+
+        // The last server response seen must be the Reply's lease.
+        let response = response_rx
+            .borrow()
+            .clone()
+            .expect("no server response recorded");
+        assert_eq!(response.kind, crate::message::ServerResponseKind::Reply);
+        assert_eq!(
+            response.outcome.unwrap().prefix.net(),
+            "2001:db8:abcd::/56".parse().unwrap()
+        );
 
         handle.abort();
 

@@ -111,6 +111,7 @@ the record cleared, never wedging the daemon.
 | `downstream:<intf>` | /64, switch address, lifetimes; deleted on loss/removal |
 | `last-renewal` | RFC 3339 time of last acquire/renew |
 | `last-error` | most recent config/apply error; deleted on the next successful apply, reload, or startup reconcile |
+| `last-server-response` | what the upstream said in its most recent Advertise/Reply (prefix + T1/T2 + lifetimes, or the rejection status), timestamped |
 
 Status values persist in Sysdb until overwritten or deleted.
 

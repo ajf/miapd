@@ -153,6 +153,66 @@ pub enum LeaseExtractError {
     Status { status: Status, message: String },
 }
 
+/// The closed set of server message types worth reporting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServerResponseKind {
+    Advertise,
+    Reply,
+}
+
+impl std::fmt::Display for ServerResponseKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Advertise => "Advertise",
+            Self::Reply => "Reply",
+        })
+    }
+}
+
+/// A typed summary of a message received from the upstream server —
+/// published to `show daemon` as `last-server-response`, so operators
+/// can see what the server actually said, including rejections
+/// (e.g. `NoPrefixAvail`) that don't change client state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerResponse {
+    pub kind: ServerResponseKind,
+    pub outcome: Result<IaPdLease, LeaseExtractError>,
+}
+
+impl ServerResponse {
+    /// Summarize a received message; `None` for message types that
+    /// aren't server responses to this client's exchanges.
+    pub fn describe(msg: &v6::Message) -> Option<Self> {
+        let kind = match msg.msg_type() {
+            MessageType::Advertise => ServerResponseKind::Advertise,
+            MessageType::Reply => ServerResponseKind::Reply,
+            _ => return None,
+        };
+        Some(Self {
+            kind,
+            outcome: msg.iapd_lease(),
+        })
+    }
+}
+
+impl std::fmt::Display for ServerResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.outcome {
+            Ok(lease) => write!(
+                f,
+                "{}: prefix {} T1 {} T2 {} (valid {}, preferred {})",
+                self.kind,
+                lease.prefix,
+                lease.t1,
+                lease.t2,
+                lease.valid_lifetime,
+                lease.preferred_lifetime,
+            ),
+            Err(e) => write!(f, "{}: {}", self.kind, e),
+        }
+    }
+}
+
 /// Typed read access to the IA_PD content of received DHCPv6 messages —
 /// implemented on `dhcproto`'s [`v6::Message`], since that's the type
 /// these operations belong to.
@@ -465,5 +525,39 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn server_response_describes_reply_with_lease() {
+        let msg = reply_with_prefixes(vec![iaprefix("2001:db8:abcd::", 56, 3600, 1800)]);
+        let response = ServerResponse::describe(&msg).unwrap();
+        assert_eq!(response.kind, ServerResponseKind::Reply);
+        assert_eq!(
+            response.to_string(),
+            "Reply: prefix 2001:db8:abcd::/56 T1 900 T2 1440 (valid 3600s, preferred 1800s)"
+        );
+    }
+
+    #[test]
+    fn server_response_describes_rejections() {
+        let mut msg = v6::Message::new(MessageType::Reply);
+        msg.opts_mut()
+            .insert(DhcpOption::StatusCode(v6::StatusCode {
+                status: Status::NoPrefixAvail,
+                msg: "no prefixes left".to_string(),
+            }));
+        let response = ServerResponse::describe(&msg).unwrap();
+        assert!(response.outcome.is_err());
+        assert!(
+            response
+                .to_string()
+                .starts_with("Reply: server returned status")
+        );
+    }
+
+    #[test]
+    fn server_response_ignores_client_originated_messages() {
+        let msg = factory().solicit([1, 2, 3], Duration::ZERO);
+        assert!(ServerResponse::describe(&msg).is_none());
     }
 }

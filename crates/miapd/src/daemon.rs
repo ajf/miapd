@@ -14,7 +14,7 @@ use miapd_core::types::{
     DelegatedPrefix, DownstreamInterface, DownstreamPrefix, Iaid, LifetimeSeconds,
     PreferredLifetime, PrefixLen, ValidLifetime,
 };
-use miapd_dhcp::{ClientStateName, LeaseEvent, LeaseSnapshot};
+use miapd_dhcp::{ClientStateName, LeaseEvent, LeaseSnapshot, ServerResponse};
 use std::net::Ipv6Addr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -67,6 +67,8 @@ pub enum StatusKey {
     LastRenewal,
     /// The most recent error (config validation or apply failure).
     LastError,
+    /// What the upstream server said in its most recent Advertise/Reply.
+    LastServerResponse,
     /// One entry per configured downstream interface: its /64, the
     /// switch's address, and the advertised lifetimes.
     Downstream(DownstreamInterface),
@@ -79,6 +81,7 @@ impl StatusKey {
             Self::Prefix => "prefix".to_string(),
             Self::LastRenewal => "last-renewal".to_string(),
             Self::LastError => "last-error".to_string(),
+            Self::LastServerResponse => "last-server-response".to_string(),
             Self::Downstream(interface) => format!("downstream:{interface}"),
         }
     }
@@ -648,6 +651,7 @@ impl<E: EosControl + ?Sized, S: LeaseStore + ?Sized> Daemon<E, S> {
         mut dhcp_events: mpsc::Receiver<LeaseEvent>,
         mut state_rx: watch::Receiver<ClientStateName>,
         option_changes: &mut mpsc::UnboundedReceiver<AgentOptionChange>,
+        mut response_rx: watch::Receiver<Option<ServerResponse>>,
     ) -> RunExit {
         let mut drain_ticker = tokio::time::interval(Duration::from_secs(30));
         let initial_state = *state_rx.borrow_and_update();
@@ -655,6 +659,7 @@ impl<E: EosControl + ?Sized, S: LeaseStore + ?Sized> Daemon<E, S> {
             .await;
         let mut state_alive = true;
         let mut options_alive = true;
+        let mut responses_alive = true;
         loop {
             tokio::select! {
                 event = dhcp_events.recv() => {
@@ -700,6 +705,25 @@ impl<E: EosControl + ?Sized, S: LeaseStore + ?Sized> Daemon<E, S> {
                         // The client task is gone (shutdown); stop
                         // selecting on this branch rather than spinning.
                         Err(_) => state_alive = false,
+                    }
+                }
+                changed = response_rx.changed(), if responses_alive => {
+                    match changed {
+                        Ok(()) => {
+                            let text = response_rx
+                                .borrow_and_update()
+                                .as_ref()
+                                .map(ServerResponse::to_string);
+                            if let Some(text) = text {
+                                let stamp = humantime::format_rfc3339_seconds(SystemTime::now());
+                                self.publish(
+                                    StatusKey::LastServerResponse,
+                                    &format!("{text} at {stamp}"),
+                                )
+                                .await;
+                            }
+                        }
+                        Err(_) => responses_alive = false,
                     }
                 }
                 _ = drain_ticker.tick() => {
@@ -1334,9 +1358,12 @@ mod tests {
 
         let (_events_tx, events_rx) = mpsc::channel(4);
         let (_state_tx, state_rx) = watch::channel(ClientStateName::Soliciting);
+        let (_response_tx, response_rx) = watch::channel(None);
         eos.change_agent_option("upstream-interface", "Ethernet50");
 
-        let exit = d.run(events_rx, state_rx, &mut option_rx).await;
+        let exit = d
+            .run(events_rx, state_rx, &mut option_rx, response_rx)
+            .await;
         assert_eq!(exit, RunExit::ReloadRequired);
     }
 }

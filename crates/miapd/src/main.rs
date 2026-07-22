@@ -158,7 +158,9 @@ async fn main() -> anyhow::Result<()> {
 
         let (events_tx, events_rx) = mpsc::channel(16);
         let (state_tx, state_rx) = watch::channel(miapd_dhcp::ClientStateName::Soliciting);
-        let dhcp_handle = tokio::spawn(dhcp_client.run(transport, events_tx, state_tx));
+        let (response_tx, response_rx) = watch::channel(None);
+        let dhcp_handle =
+            tokio::spawn(dhcp_client.run(transport, events_tx, state_tx, response_tx));
 
         let daemon = Daemon::new(config, eos.clone(), store.clone());
         // Non-fatal: exiting here would put ProcMgr in a restart loop on
@@ -187,7 +189,7 @@ async fn main() -> anyhow::Result<()> {
         }
 
         let exit = tokio::select! {
-            exit = daemon.run(events_rx, state_rx, &mut option_changes) => exit,
+            exit = daemon.run(events_rx, state_rx, &mut option_changes, response_rx) => exit,
             _ = tokio::signal::ctrl_c() => {
                 tracing::info!("received shutdown signal, stopping");
                 dhcp_handle.abort();
