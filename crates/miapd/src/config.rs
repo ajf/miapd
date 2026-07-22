@@ -1,5 +1,4 @@
-//! Daemon configuration read from EOS `daemon` agent-options (design
-//! brief §12).
+//! Daemon configuration read from EOS `daemon` agent-options.
 
 use miapd_core::config::{ConfigError as DownstreamConfigError, DownstreamConfig};
 use miapd_core::eos_control::EosControl;
@@ -9,7 +8,7 @@ use std::time::Duration;
 use thiserror::Error;
 
 /// How long a deprecated prefix may linger before withdrawal — a cap on
-/// the drain interval described in design brief §9 step 3.
+/// the prefix-change migration's drain interval.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MaxDrainSeconds(u32);
 
@@ -32,9 +31,9 @@ impl Default for MaxDrainSeconds {
     }
 }
 
-/// The closed set of `daemon miapd` agent-option keys (design brief §12)
-/// — an enum rather than string literals, per §13's "closed sets are
-/// enums, never strings matched at runtime".
+/// The closed set of `daemon miapd` agent-option keys — an enum rather
+/// than string literals: closed sets are enums, never strings matched
+/// at runtime.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OptionKey {
     UpstreamInterface,
@@ -86,7 +85,7 @@ pub enum DaemonConfigError {
     Eos(#[from] EosError),
 }
 
-/// Parsed, validated `daemon miapd` configuration (design brief §12).
+/// Parsed, validated `daemon miapd` configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DaemonConfig {
     pub upstream_interface: UpstreamInterface,
@@ -97,8 +96,8 @@ pub struct DaemonConfig {
 }
 
 impl DaemonConfig {
-    /// Load and validate configuration from `daemon <name>` agent-options.
-    /// Design brief §12: "Validate all options on load and on change."
+    /// Load and validate configuration from `daemon <name>` agent-options
+    /// — validation happens on load and again on every change.
     pub async fn load<E: EosControl + ?Sized>(eos: &E) -> Result<Self, DaemonConfigError> {
         let upstream_raw = Self::required(eos, OptionKey::UpstreamInterface).await?;
         let upstream_interface = InterfaceName::new(upstream_raw.clone())

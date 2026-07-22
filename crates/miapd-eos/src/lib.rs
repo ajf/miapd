@@ -1,6 +1,6 @@
-//! Real `EosControl` implementation: SDK backend (interface addressing,
-//! agent status/config) + eAPI backend (`ipv6 nd prefix`, reconciliation
-//! reads). See `docs/design.md` §10 in the repo root.
+//! Real `EosControl` implementation: SDK backend (interface address
+//! reads, agent status/config) + eAPI backend (`ipv6 address` and
+//! `ipv6 nd prefix` writes, reconciliation reads). See `docs/design.md`.
 //!
 //! The `eapi` module and `EapiBackend` need no EOS SDK and are fully
 //! tested here. `sdk_backend` and `eos_control_impl` need the real EOS

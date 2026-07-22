@@ -1,4 +1,4 @@
-//! The seam between domain logic and the switch (design brief §5, §10).
+//! The seam between domain logic and the switch.
 //! Nothing above this trait knows whether it's talking to real EOS SDK/eAPI
 //! or a mock — that's what makes the daemon testable without hardware.
 
@@ -78,8 +78,7 @@ pub trait EosControl: Send + Sync {
     /// Claim the stream of agent-option change notifications (EOS fires
     /// `on_agent_option` per changed option). Returns `None` if already
     /// claimed — the stream has exactly one consumer, the daemon's run
-    /// loop, which reloads and re-plans on each change (design brief
-    /// §12: "Validate all options on load and on change").
+    /// loop, which reloads, re-validates, and re-plans on each change.
     fn take_option_changes(&self) -> Option<mpsc::UnboundedReceiver<AgentOptionChange>>;
 }
 
@@ -93,8 +92,7 @@ pub struct AgentOptionChange {
 }
 
 /// One operation recorded by [`MockEosControl`], for asserting the exact
-/// sequence the daemon issues (design brief §16: "assert the daemon issues
-/// the expected SDK/eAPI operations in the expected order").
+/// sequence of SDK/eAPI operations the daemon issues.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EosOp {
     AddAddress {

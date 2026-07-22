@@ -1,6 +1,5 @@
-//! The eAPI JSON-RPC layer (design brief §10): "model command sets as
-//! typed structs serialized to the eAPI JSON-RPC request, responses
-//! parsed into typed results."
+//! The eAPI JSON-RPC layer: command sets as typed structs serialized to
+//! the eAPI JSON-RPC request, responses parsed into typed results.
 
 use super::commands::EapiCommand;
 use super::transport::EapiTransport;

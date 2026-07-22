@@ -1,5 +1,5 @@
 //! `miapd` binary entrypoint: wires config, the DHCPv6 client, and the
-//! daemon core together (design brief §5, §17).
+//! daemon core together.
 
 mod config;
 mod daemon;
@@ -23,9 +23,9 @@ fn build_eos_control() -> Arc<dyn EosControl> {
     Arc::new(miapd_eos::EosControlImpl::new(sdk, eapi_transport))
 }
 
-/// Off-switch/local testing mode (design brief §17): no EOS SDK, so
-/// config comes from environment variables instead of `daemon`
-/// agent-options, mirroring the same option names from §12.
+/// Off-switch/local testing mode: no EOS SDK, so config comes from
+/// environment variables instead of `daemon` agent-options, mirroring
+/// the same option names.
 #[cfg(not(feature = "sdk"))]
 fn build_eos_control() -> Arc<dyn EosControl> {
     let mock = miapd_core::eos_control::MockEosControl::new();
@@ -41,7 +41,7 @@ fn build_eos_control() -> Arc<dyn EosControl> {
 fn open_lease_store() -> anyhow::Result<SqliteLeaseStore> {
     // /mnt/flash is the switch's persistent, writable storage (and where
     // operators expect on-box state to live); /var on EOS is tmpfs-backed
-    // and lost on reboot, which would defeat §11's restart-survival goal.
+    // and lost on reboot, which would defeat the restart-survival goal.
     let path =
         std::env::var("MIAPD_DB_PATH").unwrap_or_else(|_| "/mnt/flash/miapd/miapd.db".to_string());
     if let Some(parent) = std::path::Path::new(&path).parent() {
@@ -95,7 +95,7 @@ async fn main() -> anyhow::Result<()> {
         let config = match DaemonConfig::load(eos.as_ref()).await {
             Ok(config) => config,
             Err(e) => {
-                // §12: publish validation errors via status_set so
+                // Publish validation errors via status_set so
                 // `show daemon miapd` shows the misconfig (the status
                 // persists across the ProcMgr restart this exit triggers).
                 let _ = eos

@@ -1,5 +1,6 @@
-//! Typed command sets for the `ipv6 nd prefix` surface (design brief §10),
-//! plus the text parser for reading it back during reconciliation.
+//! Typed command sets for the `ipv6 address` and `ipv6 nd prefix`
+//! surfaces, plus the text parser for reading the latter back during
+//! reconciliation.
 
 use miapd_core::types::{
     DownstreamInterface, DownstreamPrefix, LifetimeSeconds, PreferredLifetime, PrefixLen,
@@ -25,7 +26,7 @@ impl EapiCommand {
     }
 }
 
-/// EOS's documented `ipv6 nd prefix` defaults (design brief §3), used
+/// EOS's documented `ipv6 nd prefix` defaults, used
 /// when a line in `show running-config` doesn't specify lifetimes
 /// explicitly (CLI allows `ipv6 nd prefix <prefix>` with no lifetimes).
 const DEFAULT_VALID_LIFETIME_SECS: u32 = 2_592_000;

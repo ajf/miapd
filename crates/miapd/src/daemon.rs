@@ -1,7 +1,7 @@
-//! The daemon root: owns config, wiring, and reconciliation (design brief
-//! §5, §9). Turns [`miapd_dhcp::LeaseEvent`]s into `EosControl` calls via
+//! The daemon root: owns config, wiring, and reconciliation. Turns
+//! [`miapd_dhcp::LeaseEvent`]s into `EosControl` calls via
 //! [`PrefixPlanner`], persists lease/migration state via [`LeaseStore`],
-//! and drives the graceful prefix-change migration (§9).
+//! and drives the graceful prefix-change migration.
 
 use crate::config::DaemonConfig;
 use miapd_core::config::DownstreamConfig;
@@ -21,8 +21,7 @@ use std::time::{Duration, SystemTime};
 use thiserror::Error;
 use tokio::sync::{mpsc, watch};
 
-/// A single IA_PD per the design brief's current scope (§18: "current
-/// scope is one upstream, one IA_PD").
+/// A single IA_PD — current scope is one upstream, one delegation.
 const IAID: Iaid = Iaid::new(1);
 
 const DOWNSTREAM_PREFIX_LEN: PrefixLen = PrefixLen::SLASH64;
@@ -56,9 +55,8 @@ enum ReloadOutcome {
 }
 
 /// The closed set of `show daemon miapd` status fields this daemon
-/// publishes (design brief §12: "current state (Bound/Renewing/…),
-/// delegated prefix, per-interface assigned /64 + lifetimes, last error,
-/// time of last renewal").
+/// publishes: current state, delegated prefix, per-interface assigned
+/// /64 + lifetimes, last error, time of last renewal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StatusKey {
     /// The DHCPv6 client state machine's position.
@@ -114,7 +112,7 @@ impl<E: EosControl + ?Sized, S: LeaseStore + ?Sized> Daemon<E, S> {
             .find(|d| &d.interface == interface)
     }
 
-    /// Startup reconciliation (§9): diff the persisted lease's desired
+    /// Startup reconciliation: diff the persisted lease's desired
     /// state against what's actually configured, remove anything stale
     /// on a configured interface, and withdraw ledger entries orphaned
     /// on interfaces that left the downstream set while the daemon was
@@ -159,7 +157,7 @@ impl<E: EosControl + ?Sized, S: LeaseStore + ?Sized> Daemon<E, S> {
         }
 
         // Resume any migration that was in flight when the daemon last
-        // stopped (§11: "a restart mid-migration resumes correctly").
+        // stopped — a restart mid-migration resumes deterministically.
         for migration in self.store.load_migrations()? {
             self.drain_one(&migration).await?;
         }
@@ -204,7 +202,7 @@ impl<E: EosControl + ?Sized, S: LeaseStore + ?Sized> Daemon<E, S> {
                 Ok(())
             }
             LeaseEvent::Changed { old, new } => {
-                // §9 ordering is deliberate: install the new prefix first
+                // Ordering is deliberate: install the new prefix first
                 // so hosts start seeing it, *then* deprecate the old one.
                 let plans = self.apply_snapshot(&new).await?;
                 self.begin_migration(old, &new).await?;
@@ -231,7 +229,7 @@ impl<E: EosControl + ?Sized, S: LeaseStore + ?Sized> Daemon<E, S> {
         }
     }
 
-    /// §12: publish the delegated prefix, the per-interface assignments,
+    /// Publish the delegated prefix, the per-interface assignments,
     /// and the time of this acquisition/renewal.
     async fn publish_lease_status(&self, snapshot: &LeaseSnapshot, plans: &[DownstreamPlan]) {
         self.publish(
@@ -277,9 +275,9 @@ impl<E: EosControl + ?Sized, S: LeaseStore + ?Sized> Daemon<E, S> {
     }
 
     /// Install one planned downstream: the switch address, then the RA
-    /// prefix. Both are written as CLI-source config via eAPI — the
-    /// §18 investigation found SDK-written addresses silently lose
-    /// source arbitration on any interface carrying CLI IPv6 config.
+    /// prefix. Both are written as CLI-source config via eAPI —
+    /// SDK-written addresses silently lose source arbitration on any
+    /// interface carrying CLI IPv6 config (observed live).
     async fn install_plan(&self, plan: &DownstreamPlan) -> Result<(), DaemonError> {
         // Ledger first, so a crash mid-install still leaves the record —
         // it errs on the side of "installed" (withdrawing something never
@@ -319,7 +317,7 @@ impl<E: EosControl + ?Sized, S: LeaseStore + ?Sized> Daemon<E, S> {
         Ok(plans)
     }
 
-    /// Prefix-change migration (§9): deprecate the old prefix on every
+    /// Prefix-change migration: deprecate the old prefix on every
     /// downstream interface (low preferred lifetime, capped valid
     /// lifetime) and persist the drain deadline so a restart resumes it.
     async fn begin_migration(
@@ -420,7 +418,7 @@ impl<E: EosControl + ?Sized, S: LeaseStore + ?Sized> Daemon<E, S> {
         }
         self.store
             .clear_migration(&migration.interface, &migration.old_prefix)?;
-        // No-op for a §9 same-interface migration (the ledger already
+        // No-op for a same-interface prefix migration (the ledger already
         // points at the new prefix); clears the entry when the interface
         // itself left the downstream set.
         self.store
@@ -443,7 +441,7 @@ impl<E: EosControl + ?Sized, S: LeaseStore + ?Sized> Daemon<E, S> {
         Ok(())
     }
 
-    /// The delegation is gone entirely (§8: 0-lifetime withdrawal, or the
+    /// The delegation is gone entirely (0-lifetime withdrawal, or the
     /// client falling back to Soliciting with nothing bound): tear down
     /// every configured downstream interface and forget the lease. The
     /// ledger is the authority on what's installed — it also covers
@@ -485,8 +483,8 @@ impl<E: EosControl + ?Sized, S: LeaseStore + ?Sized> Daemon<E, S> {
         Ok(())
     }
 
-    /// §12 "validate on change": re-read all agent-options after a
-    /// change notification. Invalid config is rejected (published as
+    /// Re-read and re-validate all agent-options after a change
+    /// notification. Invalid config is rejected (published as
     /// `last-error`, old config keeps running); downstream/drain changes
     /// re-plan in place; client-affecting changes are reported for the
     /// caller to rebuild around.
@@ -522,10 +520,10 @@ impl<E: EosControl + ?Sized, S: LeaseStore + ?Sized> Daemon<E, S> {
         }
     }
 
-    /// Runtime downstream re-plan (§12): install newly configured
-    /// downstreams from the current lease, and drain removed ones
-    /// through the §9 migration machinery (deprecate now, withdraw
-    /// after the drain window).
+    /// Runtime downstream re-plan: install newly configured downstreams
+    /// from the current lease, and drain removed ones through the
+    /// migration machinery (deprecate now, withdraw after the drain
+    /// window).
     async fn replan_downstreams(&mut self, new_config: DaemonConfig) -> Result<(), DaemonError> {
         let old_config = std::mem::replace(&mut self.config, new_config);
         let Some(lease) = self.store.load_lease()? else {
@@ -572,8 +570,8 @@ impl<E: EosControl + ?Sized, S: LeaseStore + ?Sized> Daemon<E, S> {
             }
         }
 
-        // §9 ordering for everything else: install additions before
-        // touching removals.
+        // Install-first ordering for everything else: additions before
+        // removals.
         for plan in &new_plans {
             self.install_plan(plan).await?;
         }
@@ -832,7 +830,7 @@ mod tests {
 
         let ops = config_ops(d.eos.ops());
         // The first two ops are from the initial Acquired; migration ops
-        // follow, in §9's order: install the new prefix first (hosts
+        // follow, in migration order: install the new prefix first (hosts
         // start migrating), then deprecate the old.
         let migration_ops = &ops[2..];
         match &migration_ops[0] {

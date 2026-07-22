@@ -1,6 +1,6 @@
 //! `cxx` bridge to the EOS SDK C++ shim. Gated behind the `sdk` feature,
 //! which is off by default so the workspace builds without the SDK present
-//! (see this crate's README and `docs/design.md` §6, §15).
+//! (see this crate's README and `docs/design.md`).
 
 #[cfg(feature = "sdk")]
 mod bridge;

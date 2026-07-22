@@ -9,7 +9,7 @@ use std::sync::{Mutex, OnceLock};
 
 /// Events forwarded from the EOS SDK's callback thread (`agent_handler`
 /// overrides, invoked on the SDK's own event loop thread) into whatever
-/// async core installed a sender. Per the design brief §6: keep all SDK
+/// async core installed a sender. Keep all SDK
 /// object access on the SDK thread; bridge events out via a channel rather
 /// than calling back into the async world directly.
 #[derive(Debug, Clone)]
@@ -104,7 +104,7 @@ mod ffi {
         fn new_agent(name: &str) -> UniquePtr<Agent>;
 
         /// Enter the SDK's blocking `agent_main_loop`. Run this on its own
-        /// dedicated thread (design brief §6). `args` should be this
+        /// dedicated thread. `args` should be this
         /// process's own `argc`/`argv` (e.g. `std::env::args().collect()`)
         /// — the SDK's `main_loop` asserts on an empty argv internally
         /// (confirmed the hard way on real hardware: `main_loop(0,
@@ -137,8 +137,7 @@ mod ffi {
 
         /// Read/set whether this agent's address config merges with other
         /// sources (CLI, other agents) or is arbitrated replace-style by
-        /// source priority — the default, `false` (see eos/ip_intf.h and
-        /// design brief §18's open question).
+        /// source priority — the default, `false` (see eos/ip_intf.h).
         fn ip_addr_merge_mode(self: &Agent, intf_name: &str) -> Result<bool>;
         fn ip_addr_merge_mode_is(self: Pin<&mut Agent>, intf_name: &str, merge: bool)
         -> Result<()>;

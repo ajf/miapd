@@ -1,4 +1,4 @@
-//! Data persisted across a daemon restart (design brief §11).
+//! Data persisted across a daemon restart.
 
 use crate::types::{DelegatedPrefix, Duid, Iaid, PreferredLifetime, ValidLifetime};
 use std::time::SystemTime;
@@ -60,7 +60,7 @@ pub struct AppliedDownstream {
 
 /// An in-progress prefix-change migration for one (interface, old prefix)
 /// pair, persisted so a restart mid-migration resumes deterministically
-/// rather than re-racing the deprecation window (design brief §9, §11).
+/// rather than re-racing the deprecation window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InFlightMigration {
     pub interface: crate::types::DownstreamInterface,

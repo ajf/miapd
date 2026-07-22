@@ -1,7 +1,6 @@
 //! The byte-level half of the eAPI client: framing a JSON-RPC request as
-//! an HTTP/1.1 POST and reading the response back. Design brief §10:
-//! "connect over the local Unix domain socket / loopback eAPI endpoint
-//! (no off-box credentials)."
+//! an HTTP POST and reading the response back, over the local Unix
+//! domain socket endpoint (no off-box credentials).
 //!
 //! Kept behind a trait (mirroring `EosControl` itself) so the JSON-RPC
 //! layer above it (`super::client`) can be tested without a real EOS

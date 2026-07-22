@@ -1,7 +1,6 @@
-//! Composes [`SdkBackend`] (addressing, agent status/config) and
-//! [`EapiBackend`] (`ipv6 nd prefix`) into the single [`EosControl`] trait
-//! from `miapd-core` — design brief §5's "`EosControl` is a trait... The
-//! real implementation talks to the SDK ... and eAPI."
+//! Composes [`SdkBackend`] (address reads, agent status/config) and
+//! [`EapiBackend`] (address + `ipv6 nd prefix` writes) into the single
+//! [`EosControl`] trait from `miapd-core`.
 
 use crate::eapi::EapiTransport;
 use crate::eapi_backend::EapiBackend;

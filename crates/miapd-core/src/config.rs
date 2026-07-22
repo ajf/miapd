@@ -1,5 +1,5 @@
 //! Per-interface downstream configuration, as decoded from the
-//! `downstream` EOS daemon agent-option (design brief §12).
+//! `downstream` EOS daemon agent-option.
 
 use crate::types::{DownstreamInterface, HostOffset, InterfaceName, PrefixOffset};
 
@@ -29,8 +29,8 @@ pub enum ConfigError {
 
 impl DownstreamConfig {
     /// Parse a single `interface:prefix-offset[:host-offset]` entry.
-    /// `prefix-offset` is decimal; `host-offset` (if present) is hex, per
-    /// the example in the design brief (`Ethernet2:1:beef`).
+    /// `prefix-offset` is decimal; `host-offset` (if present) is hex
+    /// (e.g. `Ethernet2:1:beef`).
     pub fn parse(entry: &str) -> Result<Self, ConfigError> {
         let mut parts = entry.splitn(3, ':');
         let (Some(iface_raw), Some(offset_raw)) = (parts.next(), parts.next()) else {

@@ -8,7 +8,7 @@ miapd acquires a delegation, hands out smaller allocations to your
 downstream interfaces, and keeps addressing and router advertisements in
 sync so hosts autoconfigure — even when the upstream delegation changes.
 
-Full design brief: [`docs/design.md`](docs/design.md).
+Design doc: [`docs/design.md`](docs/design.md).
 
 ## Features
 
@@ -119,5 +119,4 @@ option names are read from `MIAPD_*` environment variables
 ## License
 
 GPLv3. See [`LICENSE`](LICENSE). The EOS SDK (BSD-3-Clause) and bundled
-SQLite (public domain) are permissive dependencies compatible with GPLv3 —
-see the design brief for the full audit.
+SQLite (public domain) are permissive dependencies compatible with GPLv3.

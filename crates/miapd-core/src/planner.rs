@@ -1,6 +1,6 @@
 //! Turns a delegated prefix + downstream configuration into the desired
 //! per-interface state, and diffs that against what's actually configured
-//! on the switch (design brief §7, §9).
+//! on the switch.
 
 use crate::config::DownstreamConfig;
 use crate::error::PlanError;
@@ -80,7 +80,7 @@ impl PrefixPlanner {
 
     /// Diff `desired` against `actual`, per interface. Anything on a
     /// configured interface that isn't in `desired` for the current
-    /// delegation is flagged for removal (startup reconciliation, §9).
+    /// delegation is flagged for removal (startup reconciliation).
     /// Lifetime-only drift is treated as needing re-application (idempotent
     /// on the EOS side).
     ///

@@ -1,7 +1,7 @@
 # miapd-eos-sys
 
 `cxx` bridge + C++ shim to the Arista EOS SDK — the highest-risk piece of
-`miapd` (design brief §6). This crate is the *only* place that touches the
+`miapd`. This crate is the *only* place that touches the
 EOS SDK's C++ API; everything above it (`miapd-eos`, `miapd-core`) sees
 only the plain Rust surface in `src/bridge.rs`.
 
@@ -18,7 +18,7 @@ EOS 4.33.0F, EosSdk 2.23.1):
    switch's own `/usr/lib64/libeos.so.2.23.1`, built in an AlmaLinux 9.3
    container matching the switch's glibc (2.34 on both) — the switch
    itself has no C++ toolchain or internet egress, so on-switch
-   compilation (the design brief's first preference, §15) wasn't
+   compilation wasn't
    available; this container is the "matching container/chroot" fallback
    the brief anticipated.
 3. **Agent registration, `agent_option`, `status_set`** confirmed live,

@@ -1,4 +1,5 @@
-//! Persistence for DUID, current lease, and in-flight migrations (§11).
+//! Persistence for DUID, current lease, in-flight migrations, and the
+//! applied-downstream ledger.
 //! Kept behind a trait so the domain and DHCP layers can be tested without
 //! touching disk.
 
@@ -37,7 +38,7 @@ pub trait LeaseStore: Send + Sync {
     /// Upsert by interface — an interface has exactly one current entry.
     fn record_applied(&self, applied: &AppliedDownstream) -> Result<(), StoreError>;
     /// Clear the entry for `interface` only if it still records `prefix`
-    /// — a §9 migration's drain must not clear the ledger entry that
+    /// — a prefix-change migration's drain must not clear the ledger entry that
     /// meanwhile points at the interface's *new* prefix.
     fn clear_applied(
         &self,
@@ -47,7 +48,7 @@ pub trait LeaseStore: Send + Sync {
 }
 
 /// `rusqlite`-backed store. Works equally against a file path or `:memory:`
-/// (used by tests, per the design brief's testing strategy §16).
+/// (used by tests).
 pub struct SqliteLeaseStore {
     conn: Mutex<Connection>,
 }
@@ -545,7 +546,7 @@ mod tests {
         assert_eq!(store.load_applied().unwrap(), vec![updated.clone()]);
 
         // Clearing with the *old* prefix must not touch the updated row
-        // (the §9 drain-vs-ledger guarantee)...
+        // (the drain-vs-ledger guarantee)...
         store.clear_applied(&interface, &prefix).unwrap();
         assert_eq!(store.load_applied().unwrap(), vec![updated]);
         // ...while the matching prefix clears it.

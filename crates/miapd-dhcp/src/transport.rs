@@ -1,4 +1,4 @@
-//! DHCPv6 UDP transport (design brief §8): client port 546, sending to
+//! DHCPv6 UDP transport: client port 546, sending to
 //! `ff02::1:2` (All_DHCP_Relay_Agents_and_Servers) port 547, bound to the
 //! specific upstream interface — the destination is link-local multicast,
 //! so the interface scope matters.
@@ -24,8 +24,8 @@ pub trait Dhcp6Transport: Send + Sync {
     async fn recv(&self, timeout: Duration) -> io::Result<Option<Vec<u8>>>;
 }
 
-/// Real transport: a UDP socket bound to `upstream`'s link-layer scope,
-/// per design brief §8. `SO_BINDTODEVICE` scopes both send and receive to
+/// Real transport: a UDP socket bound to `upstream`'s link-layer scope.
+/// `SO_BINDTODEVICE` scopes both send and receive to
 /// the interface; the destination address additionally carries the
 /// interface's scope id, since some stacks require it on the sockaddr for
 /// a link-local multicast send even with `SO_BINDTODEVICE` set.
@@ -90,7 +90,7 @@ impl Dhcp6Transport for UdpTransport {
 }
 
 /// Hardware-free transport for state-machine tests: a queue of canned
-/// inbound datagrams and a record of everything sent (design brief §16).
+/// inbound datagrams and a record of everything sent.
 #[derive(Default)]
 pub struct MockTransport {
     outgoing: std::sync::Mutex<Vec<Vec<u8>>>,

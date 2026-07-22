@@ -1,5 +1,5 @@
-//! The SDK half of `EosControl` (design brief §10): interface addressing
-//! plus agent status/config, via the `miapd-eos-sys` cxx bridge.
+//! The SDK half of `EosControl`: interface address reads plus agent
+//! status/config, via the `miapd-eos-sys` cxx bridge.
 //!
 //! Validated end-to-end on real hardware (2026-07-21 — see
 //! `crates/miapd-eos-sys/README.md`). Uses the `AgentHandle` pattern
@@ -263,8 +263,8 @@ impl SdkBackend {
         Ok(merge)
     }
 
-    /// Set this agent's address merge mode for `interface` (design brief
-    /// §18's open question — see `merge_mode`).
+    /// Set this agent's address merge mode for `interface` (see
+    /// `merge_mode`).
     pub async fn set_merge_mode(
         &self,
         interface: &DownstreamInterface,

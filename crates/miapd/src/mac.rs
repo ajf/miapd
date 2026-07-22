@@ -1,5 +1,5 @@
-//! Reading an interface's MAC address, for DUID-LLT generation (design
-//! brief §8). Plain Linux sysfs — no EOS SDK needed, so this works both
+//! Reading an interface's MAC address, for DUID-LLT generation.
+//! Plain Linux sysfs — no EOS SDK needed, so this works both
 //! on-switch and in local/off-switch testing against a real interface.
 //!
 //! One sanctioned freestanding function: pure I/O glue at the binary's

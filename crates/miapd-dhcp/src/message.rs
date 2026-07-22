@@ -1,5 +1,5 @@
-//! Builds and parses the IA_PD-only DHCPv6 messages the client exchanges
-//! (design brief §8). `dhcproto` owns wire encode/decode; everything here
+//! Builds and parses the IA_PD-only DHCPv6 messages the client exchanges.
+//! `dhcproto` owns wire encode/decode; everything here
 //! is just assembling/reading its option types.
 
 use miapd_core::types::{
@@ -161,7 +161,7 @@ pub trait Dhcp6MessageExt {
     fn server_duid(&self) -> Option<Duid>;
 
     /// The lease carried in the message's IA_PD, honouring any top-level
-    /// or per-IA_PD `StatusCode` (e.g. `NoPrefixAvail`, design brief §8).
+    /// or per-IA_PD `StatusCode` (e.g. `NoPrefixAvail`).
     fn iapd_lease(&self) -> Result<IaPdLease, LeaseExtractError>;
 
     /// The raw `IAPrefix` from the message's IA_PD, for building the
@@ -246,7 +246,7 @@ impl IaPdExt for v6::IAPD {
     /// Prefer the live prefix with the longest valid lifetime; only when
     /// every prefix is zero-lifetime (a pure withdrawal) return one of
     /// those, so callers see `valid == 0` and treat the lease as gone.
-    /// (Current scope is a single delegation — §18 — so if a server
+    /// (Current scope is a single delegation, so if a server
     /// delegates several live prefixes we keep the longest-lived one.)
     fn best_iaprefix(&self) -> Option<&IAPrefix> {
         let prefixes: Vec<&IAPrefix> = self

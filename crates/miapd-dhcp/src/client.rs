@@ -1,4 +1,4 @@
-//! The IA_PD client state machine (design brief §8): a pure "core" that
+//! The IA_PD client state machine: a pure "core" that
 //! decides transitions given messages/timer expiries (unit-testable
 //! without I/O), driven by a thin async loop that owns the real
 //! transport and timers.
@@ -29,8 +29,7 @@ pub struct LeaseSnapshot {
     pub valid: ValidLifetime,
 }
 
-/// Emitted to the daemon core on every state change worth reacting to
-/// (design brief §8).
+/// Emitted to the daemon core on every state change worth reacting to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LeaseEvent {
     Acquired(LeaseSnapshot),
@@ -59,7 +58,7 @@ pub struct BoundLease {
 impl BoundLease {
     /// RFC 8415 §18.2.4: if the server didn't specify T1, the client
     /// chooses a sensible value — half the preferred lifetime is the
-    /// commonly recommended default (design brief §18 open question).
+    /// commonly recommended default.
     pub fn t1_duration(&self) -> Duration {
         match self.t1 {
             LeaseTimer::Seconds(s) => Duration::from_secs(s as u64),
@@ -129,9 +128,8 @@ pub enum ClientState {
 }
 
 /// Just the name of a [`ClientState`], stripped of its payload — what the
-/// daemon publishes via `status_set` (design brief §12: "current state
-/// (Bound/Renewing/…)") through the watch channel [`Dhcp6Client::run`]
-/// updates.
+/// daemon publishes via `status_set` through the watch channel
+/// [`Dhcp6Client::run`] updates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClientStateName {
     Soliciting,
@@ -201,8 +199,8 @@ impl Dhcp6Client {
         }
     }
 
-    /// Resume from a persisted lease (design brief §11: "survive a daemon
-    /// restart without a full re-solicit").
+    /// Resume from a persisted lease — survive a daemon restart without
+    /// a full re-solicit.
     pub fn resume(factory: MessageFactory, lease: BoundLease) -> Self {
         Self {
             factory,
@@ -300,9 +298,9 @@ impl Dhcp6Client {
                 preferred_lifetime,
                 valid_lifetime,
             }) => {
-                // Design brief §8: "Lifetime = 0 / prefix withdrawn: treat
-                // as release of that prefix; trigger downstream withdrawal
-                // + migration."
+                // Lifetime = 0 means the prefix was withdrawn: treat as
+                // release of that prefix; trigger downstream withdrawal
+                // + migration.
                 if valid_lifetime.0 == LifetimeSeconds::Finite(0) {
                     return StepOutcome::Transition {
                         next: ClientState::Soliciting,

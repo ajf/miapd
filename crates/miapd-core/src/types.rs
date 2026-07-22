@@ -1,6 +1,6 @@
-//! Strongly-typed domain values. Per the design brief's hard requirement
-//! (§13): nothing finite and knowable a priori is passed around as a bare
-//! string or primitive. Semantically distinct values never share a type.
+//! Strongly-typed domain values: nothing finite and knowable a priori is
+//! passed around as a bare string or primitive. Semantically distinct
+//! values never share a type.
 
 use crate::error::TypeError;
 use ipnet::Ipv6Net;
@@ -175,8 +175,8 @@ impl fmt::Display for DownstreamInterface {
 pub struct PrefixLen(u8);
 
 impl PrefixLen {
-    /// The length of every downstream prefix (design brief §4: fixed /64
-    /// per downstream interface).
+    /// The length of every downstream prefix — fixed /64 per downstream
+    /// interface.
     pub const SLASH64: PrefixLen = PrefixLen(64);
 
     pub const fn new(len: u8) -> Result<Self, TypeError> {
@@ -235,7 +235,7 @@ impl fmt::Display for PrefixOffset {
 
 /// The host part (interface identifier) of the switch's own address within
 /// a downstream /64. Explicit per-interface configuration — never assumed
-/// to be `::1` (design brief §7).
+/// to be `::1`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct HostOffset(u64);
 
@@ -363,9 +363,8 @@ impl Duid {
     }
 
     /// A DUID-LLT (link-layer address plus time) from the upstream
-    /// interface's MAC address, per design brief §8. Generate once and
-    /// persist (§11) — regenerating would look like a new client to the
-    /// server.
+    /// interface's MAC address. Generate once and persist —
+    /// regenerating would look like a new client to the server.
     ///
     /// The DUID-LL/LLT bytes are built by hand (RFC 8415 §11.3/§11.4)
     /// rather than via `dhcproto`'s `Duid::link_layer*`, whose signature
@@ -389,9 +388,8 @@ impl Duid {
         Self(bytes)
     }
 
-    /// A DUID-LL (link-layer address only, no time) — the fallback noted
-    /// in design brief §8 if a stable time source isn't available at
-    /// first boot.
+    /// A DUID-LL (link-layer address only, no time) — the fallback if a
+    /// stable time source isn't available at first boot.
     pub fn ll(mac: MacAddress) -> Self {
         let mac = mac.octets();
         let mut bytes = Vec::with_capacity(4 + mac.len());

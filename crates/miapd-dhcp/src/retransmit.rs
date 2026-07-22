@@ -92,8 +92,7 @@ impl RetransmitTimer {
 
     /// Advance the schedule after a timeout with no response. Returns the
     /// new wait duration, or `None` if MRC/MRD has been exceeded and the
-    /// exchange should be abandoned (falling back to Soliciting, per the
-    /// design brief's state diagram).
+    /// exchange should be abandoned (falling back to Soliciting).
     pub fn retransmit(&mut self) -> Option<Duration> {
         self.elapsed += self.rt;
         self.rc += 1;

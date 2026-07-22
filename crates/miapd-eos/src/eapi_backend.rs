@@ -1,6 +1,7 @@
-//! The eAPI half of `EosControl` (design brief §10): `ipv6 nd prefix`
-//! config + reconciliation reads. Composed with an address/status backend
-//! (see `sdk_backend`) into the full trait in `eos_control_impl`.
+//! The eAPI half of `EosControl`: `ipv6 address` + `ipv6 nd prefix`
+//! config writes and reconciliation reads. Composed with the SDK
+//! status/read backend (see `sdk_backend`) into the full trait in
+//! `eos_control_impl`.
 
 use crate::eapi::{AddressCli, EapiClient, EapiFormat, EapiTransport, NdPrefixCli};
 use miapd_core::error::EosError;

@@ -1,5 +1,5 @@
 //! DHCPv6 IA_PD-only client (RFC 8415), owned state machine over
-//! `dhcproto`. See `docs/design.md` §8 in the repo root.
+//! `dhcproto`. See `docs/design.md` in the repo root.
 
 pub mod client;
 pub mod message;

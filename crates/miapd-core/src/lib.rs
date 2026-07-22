@@ -1,6 +1,6 @@
 //! Domain types and the hardware-facing seams (`EosControl`, `LeaseStore`)
 //! for `miapd`, the DHCPv6-PD daemon for Arista EOS. See `docs/design.md`
-//! in the repo root for the full design brief.
+//! in the repo root.
 
 pub mod config;
 pub mod eos_control;
