@@ -509,9 +509,12 @@ impl<E: EosControl + ?Sized, S: LeaseStore + ?Sized> Daemon<E, S> {
         );
         // Re-plan downstreams even when a client rebuild follows, so
         // interfaces removed from config still get their drain started.
-        if let Err(e) = self.replan_downstreams(new_config).await {
-            tracing::error!(error = %e, "re-planning downstreams after config change");
-            self.publish(StatusKey::LastError, &e.to_string()).await;
+        match self.replan_downstreams(new_config).await {
+            Ok(()) => self.unpublish(StatusKey::LastError).await,
+            Err(e) => {
+                tracing::error!(error = %e, "re-planning downstreams after config change");
+                self.publish(StatusKey::LastError, &e.to_string()).await;
+            }
         }
         if restart {
             ReloadOutcome::ClientRestartRequired
@@ -657,9 +660,16 @@ impl<E: EosControl + ?Sized, S: LeaseStore + ?Sized> Daemon<E, S> {
                 event = dhcp_events.recv() => {
                     match event {
                         Some(event) => {
-                            if let Err(e) = self.on_lease_event(event).await {
-                                tracing::error!(error = %e, "applying DHCPv6 lease event");
-                                self.publish(StatusKey::LastError, &e.to_string()).await;
+                            match self.on_lease_event(event).await {
+                                // Deleting unconditionally (not only when
+                                // this process published an error) also
+                                // heals stale `last-error` values left in
+                                // Sysdb by previous instances.
+                                Ok(()) => self.unpublish(StatusKey::LastError).await,
+                                Err(e) => {
+                                    tracing::error!(error = %e, "applying DHCPv6 lease event");
+                                    self.publish(StatusKey::LastError, &e.to_string()).await;
+                                }
                             }
                         }
                         None => return RunExit::EventsClosed,
@@ -1192,7 +1202,11 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(deleted, vec!["downstream:Ethernet2".to_string()]);
+        // The successful reload also clears any stale last-error.
+        assert_eq!(
+            deleted,
+            vec!["downstream:Ethernet2".to_string(), "last-error".to_string()]
+        );
         assert!(
             d.store
                 .load_applied()

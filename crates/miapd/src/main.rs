@@ -163,14 +163,23 @@ async fn main() -> anyhow::Result<()> {
         // Non-fatal: exiting here would put ProcMgr in a restart loop on
         // any persistent Sysdb conflict (observed on hardware), and the
         // next lease event re-applies the desired state anyway.
-        if let Err(e) = daemon.reconcile_startup().await {
-            tracing::error!(error = %e, "startup reconciliation failed; continuing");
-            let _ = eos
-                .status_set(
-                    &crate::daemon::StatusKey::LastError.key(),
-                    &format!("startup reconciliation: {e}"),
-                )
-                .await;
+        match daemon.reconcile_startup().await {
+            // Also heals a stale `last-error` left in Sysdb by a
+            // previous instance.
+            Ok(()) => {
+                let _ = eos
+                    .status_del(&crate::daemon::StatusKey::LastError.key())
+                    .await;
+            }
+            Err(e) => {
+                tracing::error!(error = %e, "startup reconciliation failed; continuing");
+                let _ = eos
+                    .status_set(
+                        &crate::daemon::StatusKey::LastError.key(),
+                        &format!("startup reconciliation: {e}"),
+                    )
+                    .await;
+            }
         }
         if lease_expired && let Err(e) = daemon.on_lease_event(miapd_dhcp::LeaseEvent::Lost).await {
             tracing::error!(error = %e, "withdrawing expired lease at startup");

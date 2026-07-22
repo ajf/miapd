@@ -110,7 +110,7 @@ the record cleared, never wedging the daemon.
 | `prefix` | delegated prefix + lifetimes; `none (lease lost)` after loss |
 | `downstream:<intf>` | /64, switch address, lifetimes; deleted on loss/removal |
 | `last-renewal` | RFC 3339 time of last acquire/renew |
-| `last-error` | most recent config/apply error |
+| `last-error` | most recent config/apply error; deleted on the next successful apply, reload, or startup reconcile |
 
 Status values persist in Sysdb until overwritten or deleted.
 
