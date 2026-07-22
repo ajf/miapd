@@ -156,14 +156,18 @@ impl SdkBackend {
     /// Run `f` against the agent on a blocking-pool thread, `.await`ing
     /// it before returning — see module doc for why this keeps the raw
     /// pointer inside `f` from outliving the `Agent` it points into.
+    /// `f` returns the bridge's `Result` — an `Err` is an SDK C++
+    /// exception (e.g. `eos::address_overlap_error`) caught at the cxx
+    /// boundary instead of aborting the process.
     async fn call<T: Send + 'static>(
         &self,
-        f: impl FnOnce(Pin<&'static mut Agent>) -> T + Send + 'static,
+        f: impl FnOnce(Pin<&'static mut Agent>) -> Result<T, cxx::Exception> + Send + 'static,
     ) -> Result<T, EosError> {
         let handle = self.handle;
         tokio::task::spawn_blocking(move || f(handle.pin()))
             .await
-            .map_err(|e| EosError::Sdk(format!("SDK call panicked: {e}")))
+            .map_err(|e| EosError::Sdk(format!("SDK call panicked: {e}")))?
+            .map_err(|e| EosError::Sdk(format!("EOS SDK: {e}")))
     }
 
     pub async fn add_address(

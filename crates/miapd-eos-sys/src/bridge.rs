@@ -113,41 +113,60 @@ mod ffi {
         fn run(self: Pin<&mut Agent>, args: Vec<String>);
         fn stop(self: Pin<&mut Agent>);
 
+        // Every SDK-touching method below is declared `Result` so that
+        // C++ exceptions the SDK throws (eos::address_overlap_error,
+        // eos::no_such_interface_error, ...) surface as `Err` on the
+        // Rust side. Without this, an SDK exception unwinds through the
+        // cxx boundary into `std::terminate` — observed on hardware as
+        // a SIGABRT ProcMgr crash loop when an address add overlapped
+        // stale config.
+
         /// Read a `daemon <name>` agent-option.
-        fn agent_option(self: &Agent, name: &str) -> String;
+        fn agent_option(self: &Agent, name: &str) -> Result<String>;
 
         /// Publish a `show daemon <name>` status field.
-        fn status_set(self: Pin<&mut Agent>, key: &str, value: &str);
+        fn status_set(self: Pin<&mut Agent>, key: &str, value: &str) -> Result<()>;
 
         /// Delete a previously published status field (they otherwise
         /// persist in Sysdb, even across daemon deregistration).
-        fn status_del(self: Pin<&mut Agent>, key: &str);
+        fn status_del(self: Pin<&mut Agent>, key: &str) -> Result<()>;
 
         /// Whether `intf_name` is known/usable for IP configuration
         /// (`ip_intf_mgr::exists`).
-        fn intf_exists(self: &Agent, intf_name: &str) -> bool;
+        fn intf_exists(self: &Agent, intf_name: &str) -> Result<bool>;
 
         /// Read/set whether this agent's address config merges with other
         /// sources (CLI, other agents) or is arbitrated replace-style by
         /// source priority — the default, `false` (see eos/ip_intf.h and
         /// design brief §18's open question).
-        fn ip_addr_merge_mode(self: &Agent, intf_name: &str) -> bool;
-        fn ip_addr_merge_mode_is(self: Pin<&mut Agent>, intf_name: &str, merge: bool);
+        fn ip_addr_merge_mode(self: &Agent, intf_name: &str) -> Result<bool>;
+        fn ip_addr_merge_mode_is(self: Pin<&mut Agent>, intf_name: &str, merge: bool)
+        -> Result<()>;
 
         /// Subscribe/unsubscribe to `IpAddrAdded`/`IpAddrRemoved` events
         /// for `intf_name`.
-        fn watch_intf(self: Pin<&mut Agent>, intf_name: &str, watch: bool);
+        fn watch_intf(self: Pin<&mut Agent>, intf_name: &str, watch: bool) -> Result<()>;
 
         /// Idempotently add/remove an IPv6 address on an interface via
         /// `ip_intf_mgr`. `addr` is the address only (no prefix length);
         /// `prefix_len` is passed separately since it's always exactly 64
         /// for our downstream /64s but the shim itself stays general.
-        fn ip_addr_add(self: Pin<&mut Agent>, intf_name: &str, addr: &str, prefix_len: u8) -> bool;
-        fn ip_addr_del(self: Pin<&mut Agent>, intf_name: &str, addr: &str, prefix_len: u8) -> bool;
+        fn ip_addr_add(
+            self: Pin<&mut Agent>,
+            intf_name: &str,
+            addr: &str,
+            prefix_len: u8,
+        ) -> Result<bool>;
+        fn ip_addr_del(
+            self: Pin<&mut Agent>,
+            intf_name: &str,
+            addr: &str,
+            prefix_len: u8,
+        ) -> Result<bool>;
 
         /// Read back the addresses currently configured on an interface,
         /// each as `"<addr>/<prefix_len>"`.
-        fn ip_addrs(self: &Agent, intf_name: &str) -> Vec<String>;
+        fn ip_addrs(self: &Agent, intf_name: &str) -> Result<Vec<String>>;
     }
 }
 

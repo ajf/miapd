@@ -23,6 +23,8 @@ pub enum ConfigError {
     InvalidInterface(String, #[source] crate::error::TypeError),
     #[error("duplicate downstream interface {0}")]
     DuplicateInterface(DownstreamInterface),
+    #[error("duplicate downstream prefix offset {0}")]
+    DuplicatePrefixOffset(PrefixOffset),
 }
 
 impl DownstreamConfig {
@@ -58,9 +60,12 @@ impl DownstreamConfig {
     }
 
     /// Parse the full comma-separated `downstream` option value, rejecting
-    /// duplicate interfaces.
+    /// duplicate interfaces and duplicate prefix offsets — two interfaces
+    /// carving the same /64 is an address overlap EOS rejects (confirmed
+    /// on hardware: `eos::address_overlap_error`).
     pub fn parse_list(value: &str) -> Result<Vec<Self>, ConfigError> {
-        let mut seen = std::collections::HashSet::new();
+        let mut seen_interfaces = std::collections::HashSet::new();
+        let mut seen_offsets = std::collections::HashSet::new();
         let entries = value
             .split(',')
             .map(str::trim)
@@ -68,8 +73,11 @@ impl DownstreamConfig {
             .map(Self::parse)
             .collect::<Result<Vec<_>, _>>()?;
         for entry in &entries {
-            if !seen.insert(entry.interface.clone()) {
+            if !seen_interfaces.insert(entry.interface.clone()) {
                 return Err(ConfigError::DuplicateInterface(entry.interface.clone()));
+            }
+            if !seen_offsets.insert(entry.prefix_offset) {
+                return Err(ConfigError::DuplicatePrefixOffset(entry.prefix_offset));
             }
         }
         Ok(entries)
@@ -105,6 +113,12 @@ mod tests {
     fn rejects_duplicate_interfaces() {
         let err = DownstreamConfig::parse_list("Ethernet1:0,Ethernet1:1").unwrap_err();
         assert!(matches!(err, ConfigError::DuplicateInterface(_)));
+    }
+
+    #[test]
+    fn rejects_duplicate_prefix_offsets() {
+        let err = DownstreamConfig::parse_list("Ethernet1:0,Ethernet2:0").unwrap_err();
+        assert!(matches!(err, ConfigError::DuplicatePrefixOffset(_)));
     }
 
     #[test]

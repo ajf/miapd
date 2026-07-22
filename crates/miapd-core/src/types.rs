@@ -227,6 +227,12 @@ impl PrefixOffset {
     }
 }
 
+impl fmt::Display for PrefixOffset {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0, f)
+    }
+}
+
 /// The host part (interface identifier) of the switch's own address within
 /// a downstream /64. Explicit per-interface configuration — never assumed
 /// to be `::1` (design brief §7).

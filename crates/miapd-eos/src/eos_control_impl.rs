@@ -31,6 +31,14 @@ impl<T: EapiTransport> EosControlImpl<T> {
 
 #[async_trait]
 impl<T: EapiTransport> EosControl for EosControlImpl<T> {
+    async fn set_address_merge_mode(
+        &self,
+        interface: &DownstreamInterface,
+        merge: bool,
+    ) -> Result<(), EosError> {
+        self.sdk.set_merge_mode(interface, merge).await
+    }
+
     async fn add_address(
         &self,
         interface: &DownstreamInterface,

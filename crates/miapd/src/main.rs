@@ -145,10 +145,18 @@ async fn main() -> anyhow::Result<()> {
         let dhcp_handle = tokio::spawn(dhcp_client.run(transport, events_tx, state_tx));
 
         let daemon = Daemon::new(config, eos.clone(), store.clone());
-        daemon
-            .reconcile_startup()
-            .await
-            .context("startup reconciliation")?;
+        // Non-fatal: exiting here would put ProcMgr in a restart loop on
+        // any persistent Sysdb conflict (observed on hardware), and the
+        // next lease event re-applies the desired state anyway.
+        if let Err(e) = daemon.reconcile_startup().await {
+            tracing::error!(error = %e, "startup reconciliation failed; continuing");
+            let _ = eos
+                .status_set(
+                    &crate::daemon::StatusKey::LastError.key(),
+                    &format!("startup reconciliation: {e}"),
+                )
+                .await;
+        }
 
         let exit = tokio::select! {
             exit = daemon.run(events_rx, state_rx, &mut option_changes) => exit,

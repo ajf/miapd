@@ -141,21 +141,15 @@ impl<E: EosControl + ?Sized, S: LeaseStore + ?Sized> Daemon<E, S> {
         }
 
         let diff = PrefixPlanner::reconcile(&desired, &actual);
-        for plan in &diff.to_apply {
-            self.eos
-                .add_address(&plan.interface, plan.switch_address, DOWNSTREAM_PREFIX_LEN)
-                .await?;
-            self.eos
-                .set_nd_prefix(
-                    &plan.interface,
-                    plan.prefix,
-                    plan.valid_lifetime,
-                    plan.preferred_lifetime,
-                )
-                .await?;
-        }
+        // Remove stale state before installing: a stale address may be
+        // the same /64 the desired state wants on a different interface
+        // (e.g. after a crash mid-move), and EOS rejects overlapping
+        // addresses across interfaces (eos::address_overlap_error).
         for (interface, prefix, address) in &diff.to_remove {
             self.withdraw(interface, *prefix, *address).await?;
+        }
+        for plan in &diff.to_apply {
+            self.install_plan(plan).await?;
         }
 
         // Resume any migration that was in flight when the daemon last
@@ -250,6 +244,36 @@ impl<E: EosControl + ?Sized, S: LeaseStore + ?Sized> Daemon<E, S> {
         }
     }
 
+    /// Install one planned downstream: address merge mode first, then
+    /// the switch address, then the RA prefix.
+    ///
+    /// §18 resolution: miapd *owns* IPv6 addressing on its downstream
+    /// interfaces — merge mode is pinned to `false` (EOS's replace-style
+    /// source arbitration) and static CLI addresses on managed
+    /// downstreams are unsupported. On-hardware testing showed
+    /// merge=true making the agent's addresses silently stop applying
+    /// (sticky across restarts and re-acquire cycles), so coexistence
+    /// isn't a behavior this EOS build can be trusted to deliver; the
+    /// explicit `false` also repairs an interface previously poisoned
+    /// by a merge=true experiment.
+    async fn install_plan(&self, plan: &DownstreamPlan) -> Result<(), DaemonError> {
+        self.eos
+            .set_address_merge_mode(&plan.interface, false)
+            .await?;
+        self.eos
+            .add_address(&plan.interface, plan.switch_address, DOWNSTREAM_PREFIX_LEN)
+            .await?;
+        self.eos
+            .set_nd_prefix(
+                &plan.interface,
+                plan.prefix,
+                plan.valid_lifetime,
+                plan.preferred_lifetime,
+            )
+            .await?;
+        Ok(())
+    }
+
     async fn apply_snapshot(
         &self,
         snapshot: &LeaseSnapshot,
@@ -261,17 +285,7 @@ impl<E: EosControl + ?Sized, S: LeaseStore + ?Sized> Daemon<E, S> {
             snapshot.preferred,
         )?;
         for plan in &plans {
-            self.eos
-                .add_address(&plan.interface, plan.switch_address, DOWNSTREAM_PREFIX_LEN)
-                .await?;
-            self.eos
-                .set_nd_prefix(
-                    &plan.interface,
-                    plan.prefix,
-                    plan.valid_lifetime,
-                    plan.preferred_lifetime,
-                )
-                .await?;
+            self.install_plan(plan).await?;
         }
         Ok(plans)
     }
@@ -343,6 +357,12 @@ impl<E: EosControl + ?Sized, S: LeaseStore + ?Sized> Daemon<E, S> {
         Ok(())
     }
 
+    /// Withdraw one drained migration. Removals are best-effort — the
+    /// interface may have been deleted by the operator since the drain
+    /// began, and a permanently-failing migration must never wedge the
+    /// daemon (a persisted one crashing startup put ProcMgr in a
+    /// restart loop on hardware) — so failures are logged and the
+    /// record is cleared regardless.
     async fn drain_one(&self, migration: &InFlightMigration) -> Result<(), DaemonError> {
         // Prefer the address captured at migration start — the interface
         // may have left the config since (runtime downstream removal),
@@ -352,13 +372,22 @@ impl<E: EosControl + ?Sized, S: LeaseStore + ?Sized> Daemon<E, S> {
             self.downstream_config_for(&migration.interface)
                 .map(|cfg| migration.old_prefix.host_address(cfg.host_offset))
         });
-        self.eos
+        if let Err(e) = self
+            .eos
             .remove_nd_prefix(&migration.interface, migration.old_prefix)
-            .await?;
-        if let Some(address) = address {
-            self.eos
+            .await
+        {
+            tracing::warn!(interface = %migration.interface, prefix = %migration.old_prefix,
+                error = %e, "drain: removing nd prefix failed");
+        }
+        if let Some(address) = address
+            && let Err(e) = self
+                .eos
                 .remove_address(&migration.interface, address, DOWNSTREAM_PREFIX_LEN)
-                .await?;
+                .await
+        {
+            tracing::warn!(interface = %migration.interface, %address,
+                error = %e, "drain: removing address failed");
         }
         self.store
             .clear_migration(&migration.interface, &migration.old_prefix)?;
@@ -468,19 +497,33 @@ impl<E: EosControl + ?Sized, S: LeaseStore + ?Sized> Daemon<E, S> {
             lease.preferred_lifetime,
         )?;
 
-        // §9 ordering: install additions before touching removals.
-        for plan in &new_plans {
-            self.eos
-                .add_address(&plan.interface, plan.switch_address, DOWNSTREAM_PREFIX_LEN)
-                .await?;
-            self.eos
-                .set_nd_prefix(
-                    &plan.interface,
-                    plan.prefix,
-                    plan.valid_lifetime,
-                    plan.preferred_lifetime,
+        // A downstream that *moved* to a different interface (same /64 or
+        // same switch address, new home) must be withdrawn from the old
+        // interface before the install below — EOS rejects the same
+        // address on two interfaces (eos::address_overlap_error, observed
+        // on hardware). These get no drain window for the same reason.
+        let mut moved = Vec::new();
+        for old_plan in &old_plans {
+            let moved_elsewhere = new_plans.iter().any(|new_plan| {
+                new_plan.interface != old_plan.interface
+                    && (new_plan.prefix == old_plan.prefix
+                        || new_plan.switch_address == old_plan.switch_address)
+            });
+            if moved_elsewhere {
+                self.withdraw(
+                    &old_plan.interface,
+                    old_plan.prefix,
+                    Some(old_plan.switch_address),
                 )
                 .await?;
+                moved.push(old_plan.clone());
+            }
+        }
+
+        // §9 ordering for everything else: install additions before
+        // touching removals.
+        for plan in &new_plans {
+            self.install_plan(plan).await?;
         }
 
         let deprecated_valid = ValidLifetime(LifetimeSeconds::Finite(
@@ -489,6 +532,9 @@ impl<E: EosControl + ?Sized, S: LeaseStore + ?Sized> Daemon<E, S> {
         let deprecated_preferred = PreferredLifetime(LifetimeSeconds::Finite(0));
         let deadline = SystemTime::now() + self.config.max_drain.as_duration();
         for old_plan in &old_plans {
+            if moved.contains(old_plan) {
+                continue;
+            }
             let keeps_prefix = new_plans.iter().any(|new_plan| {
                 new_plan.interface == old_plan.interface && new_plan.prefix == old_plan.prefix
             });
@@ -654,11 +700,19 @@ mod tests {
         )
     }
 
-    /// Just the switch-config operations, with status publications
-    /// filtered out — for tests asserting apply/withdraw ordering.
+    /// Just the switch-config operations, with status publications and
+    /// merge-mode plumbing filtered out — for tests asserting
+    /// apply/withdraw ordering.
     fn config_ops(ops: Vec<EosOp>) -> Vec<EosOp> {
         ops.into_iter()
-            .filter(|op| !matches!(op, EosOp::StatusSet { .. } | EosOp::StatusDel { .. }))
+            .filter(|op| {
+                !matches!(
+                    op,
+                    EosOp::StatusSet { .. }
+                        | EosOp::StatusDel { .. }
+                        | EosOp::SetAddressMergeMode { .. }
+                )
+            })
             .collect()
     }
 
@@ -670,6 +724,32 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// §18 resolution: every install pins merge mode to `false`
+    /// (replace-style arbitration — miapd owns its downstreams' IPv6
+    /// addressing) *before* adding the address, making the mode
+    /// deterministic regardless of what a previous agent set.
+    #[tokio::test]
+    async fn install_sets_merge_mode_before_adding_address() {
+        let d = daemon(test_config(3600));
+        d.on_lease_event(LeaseEvent::Acquired(snapshot("2001:db8:abcd::/56", 3600)))
+            .await
+            .unwrap();
+
+        let ops = d.eos.ops();
+        let merge_at = ops
+            .iter()
+            .position(|op| {
+                matches!(op, EosOp::SetAddressMergeMode { interface, merge: false }
+                    if *interface == iface("Ethernet1"))
+            })
+            .expect("merge mode must be set");
+        let add_at = ops
+            .iter()
+            .position(|op| matches!(op, EosOp::AddAddress { .. }))
+            .expect("address must be added");
+        assert!(merge_at < add_at, "merge mode must precede the address");
     }
 
     #[tokio::test]
@@ -1015,6 +1095,48 @@ mod tests {
             })
             .collect();
         assert_eq!(deleted, vec!["downstream:Ethernet2".to_string()]);
+    }
+
+    /// Moving a downstream to another interface with the same offsets
+    /// re-uses the same /64 and address — EOS rejects that as an overlap
+    /// unless the old interface is withdrawn *first*, with no drain.
+    #[tokio::test]
+    async fn runtime_downstream_move_withdraws_old_before_installing_new() {
+        let mut d = daemon(test_config(3600));
+        seed_test_options(&d.eos);
+        d.on_lease_event(LeaseEvent::Acquired(snapshot("2001:db8:abcd::/56", 3600)))
+            .await
+            .unwrap();
+        let before = d.eos.ops().len();
+
+        // Same prefix/host offsets, different interface.
+        d.eos.set_agent_option("downstream", "Ethernet2:0:1");
+        assert_eq!(d.reload_config().await, ReloadOutcome::Replanned);
+
+        let ops = config_ops(d.eos.ops().split_off(before));
+        let remove_at = ops
+            .iter()
+            .position(|op| {
+                matches!(op, EosOp::RemoveAddress { interface, .. }
+                if *interface == iface("Ethernet1"))
+            })
+            .expect("old interface's address must be removed");
+        let add_at = ops
+            .iter()
+            .position(|op| {
+                matches!(op, EosOp::AddAddress { interface, .. }
+                if *interface == iface("Ethernet2"))
+            })
+            .expect("new interface's address must be added");
+        assert!(
+            remove_at < add_at,
+            "the same address may not exist on two interfaces, so the \
+             old one must be withdrawn before the new install"
+        );
+        assert!(
+            d.store.load_migrations().unwrap().is_empty(),
+            "a moved downstream is withdrawn immediately, not drained"
+        );
     }
 
     #[tokio::test]

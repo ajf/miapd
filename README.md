@@ -103,6 +103,11 @@ daemon miapd
    no shutdown
 ```
 
+miapd **owns IPv6 addressing on its downstream interfaces** — do not
+configure static IPv6 addresses on them. EOS arbitrates interface
+addresses by source priority, and a CLI static would displace the
+delegated address.
+
 Lease state persists in `/mnt/flash/miapd/miapd.db` (override with
 `MIAPD_DB_PATH`); daemon logs land in `/var/log/agents/miapd-*`.
 

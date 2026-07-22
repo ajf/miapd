@@ -3,6 +3,8 @@
 
 #include "miapd-eos-sys/cpp/shim.h"
 
+#include <cstdio>
+
 #include "miapd-eos-sys/src/bridge.rs.h"
 
 namespace miapd::shim {
@@ -95,22 +97,39 @@ void Agent::watch_intf(rust::Str intf_name, bool watch) {
   watch_ip_intf(intf, watch);
 }
 
+// The catch blocks below are load-bearing: SDK errors
+// (eos::address_overlap_error, ...) must be intercepted *inside* the
+// function, while the sdk_scoped_lock is still alive, and surfaced as
+// `false`. Left to propagate, they terminated the process on real
+// hardware (SIGABRT crash loop) despite the cxx bridge's Result
+// try/catch one frame up — the unwind path interacts fatally with the
+// noexcept scoped-lock release.
 bool Agent::ip_addr_add(rust::Str intf_name, rust::Str addr, std::uint8_t prefix_len) {
   eos::sdk_scoped_lock lock;
-  eos::intf_id_t intf(to_std_string(intf_name));
-  eos::ip_addr_t ip(to_std_string(addr));
-  eos::ip_addr_mask_t mask(ip, prefix_len);
-  ip_intf_mgr_->ip_addr_add(intf, mask);
-  return true;
+  try {
+    eos::intf_id_t intf(to_std_string(intf_name));
+    eos::ip_addr_t ip(to_std_string(addr));
+    eos::ip_addr_mask_t mask(ip, prefix_len);
+    ip_intf_mgr_->ip_addr_add(intf, mask);
+    return true;
+  } catch (std::exception const & e) {
+    fprintf(stderr, "miapd shim: ip_addr_add failed: %s\n", e.what());
+    return false;
+  }
 }
 
 bool Agent::ip_addr_del(rust::Str intf_name, rust::Str addr, std::uint8_t prefix_len) {
   eos::sdk_scoped_lock lock;
-  eos::intf_id_t intf(to_std_string(intf_name));
-  eos::ip_addr_t ip(to_std_string(addr));
-  eos::ip_addr_mask_t mask(ip, prefix_len);
-  ip_intf_mgr_->ip_addr_del(intf, mask);
-  return true;
+  try {
+    eos::intf_id_t intf(to_std_string(intf_name));
+    eos::ip_addr_t ip(to_std_string(addr));
+    eos::ip_addr_mask_t mask(ip, prefix_len);
+    ip_intf_mgr_->ip_addr_del(intf, mask);
+    return true;
+  } catch (std::exception const & e) {
+    fprintf(stderr, "miapd shim: ip_addr_del failed: %s\n", e.what());
+    return false;
+  }
 }
 
 rust::Vec<rust::String> Agent::ip_addrs(rust::Str intf_name) const {
