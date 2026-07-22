@@ -31,21 +31,18 @@ impl<T: EapiTransport> EosControlImpl<T> {
 
 #[async_trait]
 impl<T: EapiTransport> EosControl for EosControlImpl<T> {
-    async fn set_address_merge_mode(
-        &self,
-        interface: &DownstreamInterface,
-        merge: bool,
-    ) -> Result<(), EosError> {
-        self.sdk.set_merge_mode(interface, merge).await
-    }
-
+    // Address writes go through eAPI (CLI-source config), not the SDK:
+    // SDK-written addresses silently lose source arbitration on any
+    // interface that already carries CLI IPv6 config — observed live on
+    // a production SVI (see `AddressCli`). Reads stay on the SDK, which
+    // reports operational state regardless of source.
     async fn add_address(
         &self,
         interface: &DownstreamInterface,
         address: Ipv6Addr,
         prefix_len: PrefixLen,
     ) -> Result<(), EosError> {
-        self.sdk.add_address(interface, address, prefix_len).await
+        self.eapi.add_address(interface, address, prefix_len).await
     }
 
     async fn remove_address(
@@ -54,7 +51,7 @@ impl<T: EapiTransport> EosControl for EosControlImpl<T> {
         address: Ipv6Addr,
         prefix_len: PrefixLen,
     ) -> Result<(), EosError> {
-        self.sdk
+        self.eapi
             .remove_address(interface, address, prefix_len)
             .await
     }

@@ -12,21 +12,10 @@ use tokio::sync::mpsc;
 
 #[async_trait]
 pub trait EosControl: Send + Sync {
-    /// Set the SDK address merge mode for `interface`. `false` — the
-    /// EOS default, and what miapd pins — is replace-style arbitration
-    /// by source priority: miapd owns IPv6 addressing on its downstream
-    /// interfaces, and static CLI addresses there are unsupported
-    /// (they'd win arbitration and displace the delegated address).
-    /// `true` (merge with other sources) proved untrustworthy on real
-    /// hardware: the agent's addresses silently stopped applying, and
-    /// the state stuck across restarts.
-    async fn set_address_merge_mode(
-        &self,
-        interface: &DownstreamInterface,
-        merge: bool,
-    ) -> Result<(), EosError>;
-
     /// Idempotently ensure `address/prefix_len` is assigned on `interface`.
+    /// The real implementation writes this as CLI-source config via eAPI —
+    /// SDK-written addresses silently lose source arbitration on any
+    /// interface that already carries CLI IPv6 config (observed live).
     async fn add_address(
         &self,
         interface: &DownstreamInterface,
@@ -108,10 +97,6 @@ pub struct AgentOptionChange {
 /// the expected SDK/eAPI operations in the expected order").
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EosOp {
-    SetAddressMergeMode {
-        interface: DownstreamInterface,
-        merge: bool,
-    },
     AddAddress {
         interface: DownstreamInterface,
         address: Ipv6Addr,
@@ -234,21 +219,6 @@ impl MockEosControl {
 
 #[async_trait]
 impl EosControl for MockEosControl {
-    async fn set_address_merge_mode(
-        &self,
-        interface: &DownstreamInterface,
-        merge: bool,
-    ) -> Result<(), EosError> {
-        self.ops
-            .lock()
-            .expect("mock mutex poisoned")
-            .push(EosOp::SetAddressMergeMode {
-                interface: interface.clone(),
-                merge,
-            });
-        Ok(())
-    }
-
     async fn add_address(
         &self,
         interface: &DownstreamInterface,

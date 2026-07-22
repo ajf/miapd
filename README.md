@@ -103,10 +103,11 @@ daemon miapd
    no shutdown
 ```
 
-miapd **owns IPv6 addressing on its downstream interfaces** — do not
-configure static IPv6 addresses on them. EOS arbitrates interface
-addresses by source priority, and a CLI static would displace the
-delegated address.
+miapd writes the switch's downstream addresses and RA prefixes as
+ordinary CLI config (via eAPI), so they show up in `running-config` and
+coexist with the interface's other config. Don't configure static IPv6
+addresses on managed downstreams yourself — miapd owns that lifecycle
+(installing, renewing, migrating, withdrawing them with the lease).
 
 Lease state persists in `/mnt/flash/miapd/miapd.db` (override with
 `MIAPD_DB_PATH`); daemon logs land in `/var/log/agents/miapd-*`.

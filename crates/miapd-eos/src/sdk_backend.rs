@@ -224,6 +224,16 @@ impl SdkBackend {
         let raw = self.call(move |agent| agent.ip_addrs(&intf)).await?;
         tracing::debug!(%interface, ?raw, "ip_addrs: returned");
         raw.into_iter()
+            // `ip_intf_mgr::ip_addrs` is address-family-agnostic: a
+            // dual-stack interface returns its IPv4 addresses too
+            // (observed live on a production SVI) — skip those rather
+            // than treating them as corrupt IPv6.
+            .filter(|entry| {
+                entry
+                    .split('/')
+                    .next()
+                    .is_none_or(|addr| addr.parse::<std::net::Ipv4Addr>().is_err())
+            })
             .map(|entry| Self::parse_addr_mask(&entry))
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| EosError::Sdk(format!("parsing ip_addrs({interface}) entry: {e}")))

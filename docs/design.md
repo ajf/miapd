@@ -152,7 +152,7 @@ Model migration as an explicit small state machine per (interface, prefix) so a 
 | Concern | Mechanism | Why |
 |---|---|---|
 | Lifecycle, enable/disable, config, status | EOS SDK agent (`agent_handler`/`agent_mgr`) via C++ shim | Native `show daemon`, running-config, operator UX |
-| Assign/remove switch IPv6 address on interface | EOS SDK `ip_intf_mgr` via shim | Only supported programmatic path |
+| Assign/remove switch IPv6 address on interface | eAPI (`config` → `interface` → `ipv6 address …`) | *[revised from `ip_intf_mgr`: SDK-written addresses silently lose source arbitration on any interface already carrying CLI IPv6 config (even bare `ipv6 enable`) — observed live on a production SVI. CLI-source writes coexist deterministically; the SDK remains for operational reads.]* |
 | RA prefix advertisement + valid/preferred lifetimes | eAPI (`config` → `interface` → `ipv6 nd prefix …`) | SDK cannot do RA/lifetimes |
 | Read current `ipv6 nd prefix` state for reconciliation | eAPI (`show` / `show running-config`) | SDK cannot read RA config |
 | Logging | syslog via SDK/tracing → EOS logs | Native log integration |
@@ -272,7 +272,8 @@ Every non-trivial task should end with the clippy/fmt/test gate green.
 
 - **Runtime re-plan (§12):** option changes reload + validate in place — downstream additions install from the current lease, removals drain via the §9 migration machinery (with the switch address captured in the migration record, since the interface has left the config by drain time), invalid config is rejected and published as `last-error`, and client-affecting options rebuild the DHCPv6 client in-process (same PID, lease resumed). Verified live for all four paths.
 
-- **`ip_addr_merge_mode` policy (§18):** resolved — the daemon owns downstream IPv6 addressing (merge mode pinned `false`); see §18 for the full rationale and the crash-loop/overlap robustness fixes the investigation produced.
+- **`ip_addr_merge_mode` policy (§18):** resolved, then superseded — real-interface deployment showed SDK-written addresses silently losing arbitration on any CLI-configured interface regardless of merge mode, so addresses are now written via eAPI as CLI-source config (the merge-mode machinery is removed); see §18 and the §10 table. Also fixed for real interfaces: `ip_addrs` returns IPv4 entries on dual-stack interfaces, now filtered during reconciliation reads.
+- **Live against the real upstream:** deployed with a production SVI as upstream and a dual-stack production SVI as downstream — real /60 delegation acquired, first /64 + RA installed alongside the interface's existing IPv4/CLI config.
 
 **Remaining:** nothing — all §18 decisions are resolved or explicitly deferred in place.
 

@@ -276,31 +276,19 @@ impl<E: EosControl + ?Sized, S: LeaseStore + ?Sized> Daemon<E, S> {
         }
     }
 
-    /// Install one planned downstream: address merge mode first, then
-    /// the switch address, then the RA prefix.
-    ///
-    /// §18 resolution: miapd *owns* IPv6 addressing on its downstream
-    /// interfaces — merge mode is pinned to `false` (EOS's replace-style
-    /// source arbitration) and static CLI addresses on managed
-    /// downstreams are unsupported. On-hardware testing showed
-    /// merge=true making the agent's addresses silently stop applying
-    /// (sticky across restarts and re-acquire cycles), so coexistence
-    /// isn't a behavior this EOS build can be trusted to deliver; the
-    /// explicit `false` also repairs an interface previously poisoned
-    /// by a merge=true experiment.
+    /// Install one planned downstream: the switch address, then the RA
+    /// prefix. Both are written as CLI-source config via eAPI — the
+    /// §18 investigation found SDK-written addresses silently lose
+    /// source arbitration on any interface carrying CLI IPv6 config.
     async fn install_plan(&self, plan: &DownstreamPlan) -> Result<(), DaemonError> {
         // Ledger first, so a crash mid-install still leaves the record —
         // it errs on the side of "installed" (withdrawing something never
-        // installed is a harmless no-op; the reverse orphans Sysdb
-        // config).
+        // installed is a harmless no-op; the reverse orphans config).
         self.store.record_applied(&AppliedDownstream {
             interface: plan.interface.clone(),
             prefix: plan.prefix,
             switch_address: plan.switch_address,
         })?;
-        self.eos
-            .set_address_merge_mode(&plan.interface, false)
-            .await?;
         self.eos
             .add_address(&plan.interface, plan.switch_address, DOWNSTREAM_PREFIX_LEN)
             .await?;
@@ -764,19 +752,11 @@ mod tests {
         )
     }
 
-    /// Just the switch-config operations, with status publications and
-    /// merge-mode plumbing filtered out — for tests asserting
-    /// apply/withdraw ordering.
+    /// Just the switch-config operations, with status publications
+    /// filtered out — for tests asserting apply/withdraw ordering.
     fn config_ops(ops: Vec<EosOp>) -> Vec<EosOp> {
         ops.into_iter()
-            .filter(|op| {
-                !matches!(
-                    op,
-                    EosOp::StatusSet { .. }
-                        | EosOp::StatusDel { .. }
-                        | EosOp::SetAddressMergeMode { .. }
-                )
-            })
+            .filter(|op| !matches!(op, EosOp::StatusSet { .. } | EosOp::StatusDel { .. }))
             .collect()
     }
 
@@ -788,32 +768,6 @@ mod tests {
                 _ => None,
             })
             .collect()
-    }
-
-    /// §18 resolution: every install pins merge mode to `false`
-    /// (replace-style arbitration — miapd owns its downstreams' IPv6
-    /// addressing) *before* adding the address, making the mode
-    /// deterministic regardless of what a previous agent set.
-    #[tokio::test]
-    async fn install_sets_merge_mode_before_adding_address() {
-        let d = daemon(test_config(3600));
-        d.on_lease_event(LeaseEvent::Acquired(snapshot("2001:db8:abcd::/56", 3600)))
-            .await
-            .unwrap();
-
-        let ops = d.eos.ops();
-        let merge_at = ops
-            .iter()
-            .position(|op| {
-                matches!(op, EosOp::SetAddressMergeMode { interface, merge: false }
-                    if *interface == iface("Ethernet1"))
-            })
-            .expect("merge mode must be set");
-        let add_at = ops
-            .iter()
-            .position(|op| matches!(op, EosOp::AddAddress { .. }))
-            .expect("address must be added");
-        assert!(merge_at < add_at, "merge mode must precede the address");
     }
 
     #[tokio::test]

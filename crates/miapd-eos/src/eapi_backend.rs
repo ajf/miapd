@@ -2,9 +2,12 @@
 //! config + reconciliation reads. Composed with an address/status backend
 //! (see `sdk_backend`) into the full trait in `eos_control_impl`.
 
-use crate::eapi::{EapiClient, EapiFormat, EapiTransport, NdPrefixCli};
+use crate::eapi::{AddressCli, EapiClient, EapiFormat, EapiTransport, NdPrefixCli};
 use miapd_core::error::EosError;
-use miapd_core::types::{DownstreamInterface, DownstreamPrefix, PreferredLifetime, ValidLifetime};
+use miapd_core::types::{
+    DownstreamInterface, DownstreamPrefix, PreferredLifetime, PrefixLen, ValidLifetime,
+};
+use std::net::Ipv6Addr;
 
 pub struct EapiBackend<T: EapiTransport> {
     client: EapiClient<T>,
@@ -15,6 +18,30 @@ impl<T: EapiTransport> EapiBackend<T> {
         Self {
             client: EapiClient::new(transport),
         }
+    }
+
+    /// Install the switch's own address as CLI-source config — see
+    /// [`AddressCli`] for why this doesn't go through the SDK.
+    pub async fn add_address(
+        &self,
+        interface: &DownstreamInterface,
+        address: Ipv6Addr,
+        prefix_len: PrefixLen,
+    ) -> Result<(), EosError> {
+        let cmds = AddressCli::set(interface, address, prefix_len);
+        self.client.run_cmds(&cmds, EapiFormat::Json).await?;
+        Ok(())
+    }
+
+    pub async fn remove_address(
+        &self,
+        interface: &DownstreamInterface,
+        address: Ipv6Addr,
+        prefix_len: PrefixLen,
+    ) -> Result<(), EosError> {
+        let cmds = AddressCli::remove(interface, address, prefix_len);
+        self.client.run_cmds(&cmds, EapiFormat::Json).await?;
+        Ok(())
     }
 
     pub async fn set_nd_prefix(

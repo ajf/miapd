@@ -2,7 +2,8 @@
 //! plus the text parser for reading it back during reconciliation.
 
 use miapd_core::types::{
-    DownstreamInterface, DownstreamPrefix, LifetimeSeconds, PreferredLifetime, ValidLifetime,
+    DownstreamInterface, DownstreamPrefix, LifetimeSeconds, PreferredLifetime, PrefixLen,
+    ValidLifetime,
 };
 use serde::Serialize;
 
@@ -105,6 +106,47 @@ impl NdPrefixCli {
                 ))
             })
             .collect()
+    }
+}
+
+/// Builders for the `ipv6 address` CLI surface. Interface addresses are
+/// written as CLI-source config (via eAPI) rather than through the SDK's
+/// `ip_intf_mgr`: on real hardware, an SDK-written address silently
+/// loses source arbitration on any interface that already carries CLI
+/// IPv6 config (even just `ipv6 enable`) — observed live on a
+/// production SVI. CLI-source writes coexist deterministically with the
+/// rest of the interface's config.
+pub struct AddressCli;
+
+impl AddressCli {
+    /// `enable` + `configure` + `interface <name>` + `ipv6 address
+    /// <addr>/<len>`.
+    pub fn set(
+        interface: &DownstreamInterface,
+        address: std::net::Ipv6Addr,
+        prefix_len: PrefixLen,
+    ) -> Vec<EapiCommand> {
+        vec![
+            EapiCommand::new("enable"),
+            EapiCommand::new("configure"),
+            EapiCommand::new(format!("interface {}", interface.name())),
+            EapiCommand::new(format!("ipv6 address {}/{}", address, prefix_len.get())),
+        ]
+    }
+
+    /// `enable` + `configure` + `interface <name>` + `no ipv6 address
+    /// <addr>/<len>`.
+    pub fn remove(
+        interface: &DownstreamInterface,
+        address: std::net::Ipv6Addr,
+        prefix_len: PrefixLen,
+    ) -> Vec<EapiCommand> {
+        vec![
+            EapiCommand::new("enable"),
+            EapiCommand::new("configure"),
+            EapiCommand::new(format!("interface {}", interface.name())),
+            EapiCommand::new(format!("no ipv6 address {}/{}", address, prefix_len.get())),
+        ]
     }
 }
 
