@@ -40,8 +40,7 @@ crates/
 
 Needed before the first build:
 
-- Rust via [rustup](https://rustup.rs) (`rust-toolchain.toml` selects the
-  toolchain automatically)
+- Rust >= 1.92.0
 - [`just`](https://github.com/casey/just) for the build recipes
 - For SDK-enabled builds and SWIX packaging: `podman`, plus the EOS SDK
   headers and the switch's `libeos` — see
@@ -103,18 +102,8 @@ daemon miapd
    no shutdown
 ```
 
-miapd writes the switch's downstream addresses and RA prefixes as
-ordinary CLI config (via eAPI), so they show up in `running-config` and
-coexist with the interface's other config. Don't configure static IPv6
-addresses on managed downstreams yourself — miapd owns that lifecycle
-(installing, renewing, migrating, withdrawing them with the lease).
-
-Lease state persists in `/mnt/flash/miapd/miapd.db` (override with
-`MIAPD_DB_PATH`); daemon logs land in `/var/log/agents/miapd-*`.
-
-For hardware-free local runs (built without the `sdk` feature), the same
-option names are read from `MIAPD_*` environment variables
-(`MIAPD_UPSTREAM_INTERFACE`, `MIAPD_DOWNSTREAM`, ...).
+Don't configure static IPv6 addresses on managed downstream interfaces —
+they'd displace the delegated address.
 
 ## License
 
