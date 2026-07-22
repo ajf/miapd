@@ -116,22 +116,37 @@ async fn main() -> anyhow::Result<()> {
             prefix_hint_len: config.prefix_hint_len,
         };
 
+        // Resume with the lease's *remaining* durations — the stored
+        // wall-clock acquisition time is the anchor, since the monotonic
+        // clock deadlines run on is younger than the lease after a
+        // reboot. A lease whose valid lifetime fully elapsed while the
+        // daemon was down is dead: withdraw it (below) and re-solicit.
+        let mut lease_expired = false;
         let dhcp_client = match store.load_lease()? {
-            Some(lease) => {
-                tracing::info!(prefix = %lease.delegated_prefix, "resuming persisted lease");
-                Dhcp6Client::resume(
-                    factory,
-                    miapd_dhcp::BoundLease {
-                        server_duid: lease.server_duid,
-                        prefix: lease.delegated_prefix,
-                        t1: lease.t1,
-                        t2: lease.t2,
-                        preferred_lifetime: lease.preferred_lifetime,
-                        valid_lifetime: lease.valid_lifetime,
-                        acquired_at: tokio::time::Instant::now(),
-                    },
-                )
-            }
+            Some(lease) => match lease.remaining_at(SystemTime::now()) {
+                Some(remaining) => {
+                    tracing::info!(prefix = %remaining.delegated_prefix,
+                        "resuming persisted lease with remaining lifetimes");
+                    Dhcp6Client::resume(
+                        factory,
+                        miapd_dhcp::BoundLease {
+                            server_duid: remaining.server_duid,
+                            prefix: remaining.delegated_prefix,
+                            t1: remaining.t1,
+                            t2: remaining.t2,
+                            preferred_lifetime: remaining.preferred_lifetime,
+                            valid_lifetime: remaining.valid_lifetime,
+                            acquired_at: tokio::time::Instant::now(),
+                        },
+                    )
+                }
+                None => {
+                    tracing::info!(prefix = %lease.delegated_prefix,
+                        "persisted lease expired while down; withdrawing and re-soliciting");
+                    lease_expired = true;
+                    Dhcp6Client::new(factory)
+                }
+            },
             None => Dhcp6Client::new(factory),
         };
 
@@ -156,6 +171,9 @@ async fn main() -> anyhow::Result<()> {
                     &format!("startup reconciliation: {e}"),
                 )
                 .await;
+        }
+        if lease_expired && let Err(e) = daemon.on_lease_event(miapd_dhcp::LeaseEvent::Lost).await {
+            tracing::error!(error = %e, "withdrawing expired lease at startup");
         }
 
         let exit = tokio::select! {

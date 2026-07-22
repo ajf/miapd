@@ -32,7 +32,11 @@ SWIX (RPM in a stored zip) installing `/usr/bin/miapd`.
 - Multi-IAPrefix Replies (RFC 8415 §18.2.10.1): live prefix preferred,
   longest valid lifetime wins; a changed prefix emits a `Changed` event
   carrying old and new.
-- Resumes a persisted lease on startup without re-soliciting.
+- Resumes a persisted lease on startup without re-soliciting, with
+  T1/T2 and lifetimes reduced by the wall-clock time already elapsed
+  (the monotonic clock is younger than the lease after a reboot); a
+  lease whose valid lifetime elapsed while the daemon was down is
+  withdrawn and re-solicited.
 - `rapid-commit` option is parsed but RC is not sent (future work).
 - DUID-LLT generated from the upstream interface MAC, persisted.
 - Transport: UDP 546/547 over the upstream's kernel netdev
@@ -179,7 +183,7 @@ ticker.
 ## Scope
 
 One upstream, one IA_PD. Not implemented: Rapid Commit send, multiple
-IA_PDs, backdating resumed T1 to the stored acquisition time.
+IA_PDs.
 
 ## Licensing
 
