@@ -3,7 +3,7 @@
 //! touching disk.
 
 use crate::error::StoreError;
-use crate::lease::{InFlightMigration, Lease, LeaseTimer};
+use crate::lease::{AppliedDownstream, InFlightMigration, Lease, LeaseTimer};
 use crate::types::{
     DelegatedPrefix, DownstreamInterface, DownstreamPrefix, Duid, Iaid, InterfaceName,
     LifetimeSeconds, PreferredLifetime, ValidLifetime,
@@ -27,6 +27,22 @@ pub trait LeaseStore: Send + Sync {
         &self,
         interface: &DownstreamInterface,
         old_prefix: &DownstreamPrefix,
+    ) -> Result<(), StoreError>;
+
+    /// The applied-downstream ledger (see [`AppliedDownstream`]): one
+    /// entry per interface, upserted before each install and cleared on
+    /// withdrawal, so startup reconciliation can find and clean config
+    /// orphaned on interfaces that left the downstream set.
+    fn load_applied(&self) -> Result<Vec<AppliedDownstream>, StoreError>;
+    /// Upsert by interface — an interface has exactly one current entry.
+    fn record_applied(&self, applied: &AppliedDownstream) -> Result<(), StoreError>;
+    /// Clear the entry for `interface` only if it still records `prefix`
+    /// — a §9 migration's drain must not clear the ledger entry that
+    /// meanwhile points at the interface's *new* prefix.
+    fn clear_applied(
+        &self,
+        interface: &DownstreamInterface,
+        prefix: &DownstreamPrefix,
     ) -> Result<(), StoreError>;
 }
 
@@ -58,6 +74,11 @@ CREATE TABLE IF NOT EXISTS migration (
     switch_address      TEXT,
     deprecate_deadline  INTEGER NOT NULL,
     PRIMARY KEY (interface, old_prefix)
+);
+CREATE TABLE IF NOT EXISTS applied (
+    interface       TEXT PRIMARY KEY,
+    prefix          TEXT NOT NULL,
+    switch_address  TEXT NOT NULL
 );
 ";
 
@@ -271,6 +292,68 @@ impl LeaseStore for SqliteLeaseStore {
         )?;
         Ok(())
     }
+
+    fn load_applied(&self) -> Result<Vec<AppliedDownstream>, StoreError> {
+        let conn = self.conn.lock().expect("lease store mutex poisoned");
+        let mut stmt = conn.prepare("SELECT interface, prefix, switch_address FROM applied")?;
+        let rows = stmt.query_map([], |row| {
+            let interface: String = row.get(0)?;
+            let prefix: String = row.get(1)?;
+            let switch_address: String = row.get(2)?;
+            Ok((interface, prefix, switch_address))
+        })?;
+
+        rows.map(|r| {
+            let (interface, prefix, switch_address) = r?;
+            let interface = InterfaceName::new(interface.clone())
+                .map(DownstreamInterface::new)
+                .map_err(|_| StoreError::Corrupt(format!("bad interface {interface:?}")))?;
+            let net = prefix
+                .parse()
+                .map_err(|_| StoreError::Corrupt(format!("bad prefix {prefix:?}")))?;
+            let prefix = DownstreamPrefix::new(net)
+                .map_err(|_| StoreError::Corrupt(format!("prefix {prefix:?} is not a /64")))?;
+            let switch_address = switch_address.parse().map_err(|_| {
+                StoreError::Corrupt(format!("bad switch address {switch_address:?}"))
+            })?;
+            Ok(AppliedDownstream {
+                interface,
+                prefix,
+                switch_address,
+            })
+        })
+        .collect()
+    }
+
+    fn record_applied(&self, applied: &AppliedDownstream) -> Result<(), StoreError> {
+        let conn = self.conn.lock().expect("lease store mutex poisoned");
+        conn.execute(
+            "INSERT INTO applied (interface, prefix, switch_address) \
+             VALUES (?1, ?2, ?3) \
+             ON CONFLICT(interface) DO UPDATE SET \
+                prefix = excluded.prefix, \
+                switch_address = excluded.switch_address",
+            (
+                applied.interface.name().as_str(),
+                applied.prefix.net().to_string(),
+                applied.switch_address.to_string(),
+            ),
+        )?;
+        Ok(())
+    }
+
+    fn clear_applied(
+        &self,
+        interface: &DownstreamInterface,
+        prefix: &DownstreamPrefix,
+    ) -> Result<(), StoreError> {
+        let conn = self.conn.lock().expect("lease store mutex poisoned");
+        conn.execute(
+            "DELETE FROM applied WHERE interface = ?1 AND prefix = ?2",
+            (interface.name().as_str(), prefix.net().to_string()),
+        )?;
+        Ok(())
+    }
 }
 
 /// In-memory mock for tests that don't want the sqlite dependency in the
@@ -280,6 +363,7 @@ pub struct MockLeaseStore {
     duid: Mutex<Option<Duid>>,
     lease: Mutex<Option<Lease>>,
     migrations: Mutex<Vec<InFlightMigration>>,
+    applied: Mutex<Vec<AppliedDownstream>>,
 }
 
 impl LeaseStore for MockLeaseStore {
@@ -334,6 +418,31 @@ impl LeaseStore for MockLeaseStore {
     ) -> Result<(), StoreError> {
         let mut migrations = self.migrations.lock().expect("mock store mutex poisoned");
         migrations.retain(|m| !(&m.interface == interface && &m.old_prefix == old_prefix));
+        Ok(())
+    }
+
+    fn load_applied(&self) -> Result<Vec<AppliedDownstream>, StoreError> {
+        Ok(self
+            .applied
+            .lock()
+            .expect("mock store mutex poisoned")
+            .clone())
+    }
+
+    fn record_applied(&self, applied: &AppliedDownstream) -> Result<(), StoreError> {
+        let mut entries = self.applied.lock().expect("mock store mutex poisoned");
+        entries.retain(|a| a.interface != applied.interface);
+        entries.push(applied.clone());
+        Ok(())
+    }
+
+    fn clear_applied(
+        &self,
+        interface: &DownstreamInterface,
+        prefix: &DownstreamPrefix,
+    ) -> Result<(), StoreError> {
+        let mut entries = self.applied.lock().expect("mock store mutex poisoned");
+        entries.retain(|a| !(&a.interface == interface && &a.prefix == prefix));
         Ok(())
     }
 }
@@ -406,6 +515,42 @@ mod tests {
 
         store.clear_migration(&interface, &old_prefix).unwrap();
         assert!(store.load_migrations().unwrap().is_empty());
+    }
+
+    #[test]
+    fn applied_ledger_round_trips_upserts_and_clears() {
+        let store = SqliteLeaseStore::open_in_memory().unwrap();
+        let interface = DownstreamInterface::new(InterfaceName::new("Ethernet1").unwrap());
+        let prefix = DelegatedPrefix::new("2001:db8:abcd::/56".parse().unwrap())
+            .downstream_prefix(PrefixOffset::new(0))
+            .unwrap();
+        let new_prefix = DelegatedPrefix::new("2001:db8:abcd::/56".parse().unwrap())
+            .downstream_prefix(PrefixOffset::new(1))
+            .unwrap();
+
+        let entry = AppliedDownstream {
+            interface: interface.clone(),
+            prefix,
+            switch_address: "2001:db8:abcd::1".parse().unwrap(),
+        };
+        store.record_applied(&entry).unwrap();
+        assert_eq!(store.load_applied().unwrap(), vec![entry.clone()]);
+
+        // Upsert by interface: a re-plan to a new prefix replaces the row.
+        let updated = AppliedDownstream {
+            prefix: new_prefix,
+            ..entry
+        };
+        store.record_applied(&updated).unwrap();
+        assert_eq!(store.load_applied().unwrap(), vec![updated.clone()]);
+
+        // Clearing with the *old* prefix must not touch the updated row
+        // (the §9 drain-vs-ledger guarantee)...
+        store.clear_applied(&interface, &prefix).unwrap();
+        assert_eq!(store.load_applied().unwrap(), vec![updated]);
+        // ...while the matching prefix clears it.
+        store.clear_applied(&interface, &new_prefix).unwrap();
+        assert!(store.load_applied().unwrap().is_empty());
     }
 
     #[test]

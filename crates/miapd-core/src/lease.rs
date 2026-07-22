@@ -43,6 +43,21 @@ impl LeaseTimer {
     }
 }
 
+/// One ledger entry recording that the daemon (possibly) installed this
+/// prefix + switch address on this interface — written *before* the
+/// install so it errs on the side of "installed". Startup reconciliation
+/// withdraws entries whose interface has since left the downstream
+/// config; without the ledger such config was orphaned in Sysdb (agent
+/// config persists there across daemon restarts), and an orphaned
+/// address blocks re-installing the same /64 anywhere else (EOS address
+/// overlap — confirmed on hardware).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppliedDownstream {
+    pub interface: crate::types::DownstreamInterface,
+    pub prefix: crate::types::DownstreamPrefix,
+    pub switch_address: std::net::Ipv6Addr,
+}
+
 /// An in-progress prefix-change migration for one (interface, old prefix)
 /// pair, persisted so a restart mid-migration resumes deterministically
 /// rather than re-racing the deprecation window (design brief §9, §11).

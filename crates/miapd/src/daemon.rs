@@ -7,7 +7,7 @@ use crate::config::DaemonConfig;
 use miapd_core::config::DownstreamConfig;
 use miapd_core::eos_control::{AgentOptionChange, EosControl};
 use miapd_core::error::{EosError, PlanError, StoreError};
-use miapd_core::lease::{InFlightMigration, Lease};
+use miapd_core::lease::{AppliedDownstream, InFlightMigration, Lease};
 use miapd_core::lease_store::LeaseStore;
 use miapd_core::planner::{ActualInterfaceState, DownstreamPlan, PrefixPlanner};
 use miapd_core::types::{
@@ -115,9 +115,15 @@ impl<E: EosControl + ?Sized, S: LeaseStore + ?Sized> Daemon<E, S> {
     }
 
     /// Startup reconciliation (§9): diff the persisted lease's desired
-    /// state against what's actually configured, and remove anything
-    /// stale on a configured interface.
+    /// state against what's actually configured, remove anything stale
+    /// on a configured interface, and withdraw ledger entries orphaned
+    /// on interfaces that left the downstream set while the daemon was
+    /// down.
     pub async fn reconcile_startup(&self) -> Result<(), DaemonError> {
+        // Orphan sweep first: an orphaned address may be the same /64
+        // the desired state wants elsewhere, and EOS rejects the overlap.
+        self.withdraw_orphaned_applied().await?;
+
         let Some(lease) = self.store.load_lease()? else {
             return Ok(());
         };
@@ -158,6 +164,32 @@ impl<E: EosControl + ?Sized, S: LeaseStore + ?Sized> Daemon<E, S> {
             self.drain_one(&migration).await?;
         }
 
+        Ok(())
+    }
+
+    /// Withdraw ledger entries whose interface is no longer a configured
+    /// downstream — config changed while the daemon was down, or a
+    /// re-plan aborted mid-way. Removals are best-effort (the interface
+    /// may have been deleted outright); the entry is cleared regardless
+    /// so a permanent failure can't wedge every future startup.
+    async fn withdraw_orphaned_applied(&self) -> Result<(), DaemonError> {
+        for entry in self.store.load_applied()? {
+            if self.downstream_config_for(&entry.interface).is_some() {
+                continue;
+            }
+            tracing::info!(interface = %entry.interface, prefix = %entry.prefix,
+                "withdrawing config orphaned on de-configured interface");
+            if let Err(e) = self
+                .withdraw(&entry.interface, entry.prefix, Some(entry.switch_address))
+                .await
+            {
+                tracing::warn!(interface = %entry.interface, error = %e,
+                    "orphan withdrawal failed");
+            }
+            self.store.clear_applied(&entry.interface, &entry.prefix)?;
+            self.unpublish(StatusKey::Downstream(entry.interface.clone()))
+                .await;
+        }
         Ok(())
     }
 
@@ -257,6 +289,15 @@ impl<E: EosControl + ?Sized, S: LeaseStore + ?Sized> Daemon<E, S> {
     /// explicit `false` also repairs an interface previously poisoned
     /// by a merge=true experiment.
     async fn install_plan(&self, plan: &DownstreamPlan) -> Result<(), DaemonError> {
+        // Ledger first, so a crash mid-install still leaves the record —
+        // it errs on the side of "installed" (withdrawing something never
+        // installed is a harmless no-op; the reverse orphans Sysdb
+        // config).
+        self.store.record_applied(&AppliedDownstream {
+            interface: plan.interface.clone(),
+            prefix: plan.prefix,
+            switch_address: plan.switch_address,
+        })?;
         self.eos
             .set_address_merge_mode(&plan.interface, false)
             .await?;
@@ -391,6 +432,11 @@ impl<E: EosControl + ?Sized, S: LeaseStore + ?Sized> Daemon<E, S> {
         }
         self.store
             .clear_migration(&migration.interface, &migration.old_prefix)?;
+        // No-op for a §9 same-interface migration (the ledger already
+        // points at the new prefix); clears the entry when the interface
+        // itself left the downstream set.
+        self.store
+            .clear_applied(&migration.interface, &migration.old_prefix)?;
         Ok(())
     }
 
@@ -411,7 +457,10 @@ impl<E: EosControl + ?Sized, S: LeaseStore + ?Sized> Daemon<E, S> {
 
     /// The delegation is gone entirely (§8: 0-lifetime withdrawal, or the
     /// client falling back to Soliciting with nothing bound): tear down
-    /// every configured downstream interface and forget the lease.
+    /// every configured downstream interface and forget the lease. The
+    /// ledger is the authority on what's installed — it also covers
+    /// entries a mid-flight re-plan left behind — with the plan-derived
+    /// set kept as a fallback for pre-ledger databases.
     async fn withdraw_everything(&self) -> Result<(), DaemonError> {
         let Some(lease) = self.store.load_lease()? else {
             return Ok(());
@@ -425,6 +474,19 @@ impl<E: EosControl + ?Sized, S: LeaseStore + ?Sized> Daemon<E, S> {
         for plan in &plans {
             self.withdraw(&plan.interface, plan.prefix, Some(plan.switch_address))
                 .await?;
+            self.store.clear_applied(&plan.interface, &plan.prefix)?;
+        }
+        for entry in self.store.load_applied()? {
+            if let Err(e) = self
+                .withdraw(&entry.interface, entry.prefix, Some(entry.switch_address))
+                .await
+            {
+                tracing::warn!(interface = %entry.interface, error = %e,
+                    "withdrawing leftover ledger entry failed");
+            }
+            self.store.clear_applied(&entry.interface, &entry.prefix)?;
+            self.unpublish(StatusKey::Downstream(entry.interface.clone()))
+                .await;
         }
         self.store.clear_lease()?;
         self.publish(StatusKey::Prefix, "none (lease lost)").await;
@@ -516,6 +578,8 @@ impl<E: EosControl + ?Sized, S: LeaseStore + ?Sized> Daemon<E, S> {
                     Some(old_plan.switch_address),
                 )
                 .await?;
+                self.store
+                    .clear_applied(&old_plan.interface, &old_plan.prefix)?;
                 moved.push(old_plan.clone());
             }
         }
@@ -941,6 +1005,88 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn install_records_applied_ledger() {
+        let d = daemon(test_config(3600));
+        d.on_lease_event(LeaseEvent::Acquired(snapshot("2001:db8:abcd::/56", 3600)))
+            .await
+            .unwrap();
+
+        let applied = d.store.load_applied().unwrap();
+        assert_eq!(applied.len(), 1);
+        assert_eq!(applied[0].interface, iface("Ethernet1"));
+        assert_eq!(
+            applied[0].prefix,
+            DownstreamPrefix::new("2001:db8:abcd::/64".parse().unwrap()).unwrap()
+        );
+        assert_eq!(
+            applied[0].switch_address,
+            "2001:db8:abcd::1".parse::<Ipv6Addr>().unwrap()
+        );
+    }
+
+    /// The orphan case observed on hardware: a downstream left the config
+    /// while the daemon was down, stranding its agent config in Sysdb —
+    /// which then blocks installing the same /64 anywhere else (EOS
+    /// address overlap). Startup must withdraw it via the ledger.
+    #[tokio::test]
+    async fn startup_withdraws_config_orphaned_on_deconfigured_interface() {
+        let d = daemon(test_config(3600));
+        let lease = Lease {
+            server_duid: miapd_core::types::Duid::new(vec![9, 9, 9]),
+            iaid: Iaid::new(1),
+            delegated_prefix: DelegatedPrefix::new("2001:db8:abcd::/56".parse().unwrap()),
+            t1: miapd_core::lease::LeaseTimer::Seconds(900),
+            t2: miapd_core::lease::LeaseTimer::Seconds(1440),
+            preferred_lifetime: PreferredLifetime(LifetimeSeconds::Finite(1800)),
+            valid_lifetime: ValidLifetime(LifetimeSeconds::Finite(3600)),
+            acquired_at: SystemTime::now(),
+        };
+        d.store.save_lease(&lease).unwrap();
+        // The ledger says Ethernet9 (not in config) holds the same /64
+        // the config now wants on Ethernet1.
+        let orphan_prefix = DownstreamPrefix::new("2001:db8:abcd::/64".parse().unwrap()).unwrap();
+        let orphan_addr: Ipv6Addr = "2001:db8:abcd::1".parse().unwrap();
+        d.store
+            .record_applied(&AppliedDownstream {
+                interface: iface("Ethernet9"),
+                prefix: orphan_prefix,
+                switch_address: orphan_addr,
+            })
+            .unwrap();
+
+        d.reconcile_startup().await.unwrap();
+
+        let ops = config_ops(d.eos.ops());
+        let orphan_removed_at = ops
+            .iter()
+            .position(|op| {
+                matches!(op, EosOp::RemoveAddress { interface, address, .. }
+                if *interface == iface("Ethernet9") && *address == orphan_addr)
+            })
+            .expect("orphaned address must be withdrawn");
+        let install_at = ops
+            .iter()
+            .position(|op| {
+                matches!(op, EosOp::AddAddress { interface, .. }
+                if *interface == iface("Ethernet1"))
+            })
+            .expect("desired state must be installed");
+        assert!(
+            orphan_removed_at < install_at,
+            "the orphan holds the same /64 the config wants elsewhere, \
+             so it must be withdrawn before the install"
+        );
+        assert!(
+            d.store
+                .load_applied()
+                .unwrap()
+                .iter()
+                .all(|a| a.interface != iface("Ethernet9")),
+            "the orphan's ledger entry must be cleared"
+        );
+    }
+
+    #[tokio::test]
     async fn lost_withdraws_everything_and_clears_lease() {
         let d = daemon(test_config(1800));
         d.on_lease_event(LeaseEvent::Acquired(snapshot("2001:db8:abcd::/56", 3600)))
@@ -1095,6 +1241,14 @@ mod tests {
             })
             .collect();
         assert_eq!(deleted, vec!["downstream:Ethernet2".to_string()]);
+        assert!(
+            d.store
+                .load_applied()
+                .unwrap()
+                .iter()
+                .all(|a| a.interface != iface("Ethernet2")),
+            "a drained removal must also clear its ledger entry"
+        );
     }
 
     /// Moving a downstream to another interface with the same offsets
