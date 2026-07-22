@@ -9,6 +9,7 @@ use crate::config::DaemonConfig;
 use crate::daemon::{Daemon, RunExit};
 use anyhow::Context;
 use miapd_core::eos_control::EosControl;
+use miapd_core::lease::LeaseRemaining;
 use miapd_core::lease_store::{LeaseStore, SqliteLeaseStore};
 use miapd_core::types::{Duid, Iaid, UpstreamInterface};
 use miapd_dhcp::{Dhcp6Client, Dhcp6Transport, MessageFactory, UdpTransport};
@@ -124,7 +125,7 @@ async fn main() -> anyhow::Result<()> {
         let mut lease_expired = false;
         let dhcp_client = match store.load_lease()? {
             Some(lease) => match lease.remaining_at(SystemTime::now()) {
-                Some(remaining) => {
+                LeaseRemaining::Alive(remaining) => {
                     tracing::info!(prefix = %remaining.delegated_prefix,
                         "resuming persisted lease with remaining lifetimes");
                     Dhcp6Client::resume(
@@ -140,7 +141,7 @@ async fn main() -> anyhow::Result<()> {
                         },
                     )
                 }
-                None => {
+                LeaseRemaining::Expired => {
                     tracing::info!(prefix = %lease.delegated_prefix,
                         "persisted lease expired while down; withdrawing and re-soliciting");
                     lease_expired = true;
