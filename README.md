@@ -147,6 +147,11 @@ management api http-commands
 
 Then register it as an EOS daemon:
 
+The following configures Vlan100 as the upstream, which is toward the provider
+giving you the prefix, and downstreams of Ethernet1 and Ethernet2.  Ethernet1's
+subnet will be offset 0 with a switch address of `::1`, and Ethernet2 will be
+offset of 1 with a switch address of `::beef`
+
 ```
 daemon miapd
    exec /usr/bin/miapd
