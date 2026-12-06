@@ -24,9 +24,10 @@ podman exec -e EOS_SDK_DIR=/workspace/eos_sdk_dir -w /workspace/miapd miapd-buil
 ```
 
 The `miapd-build` container (AlmaLinux 9.3, glibc-matched to the switch,
-SDK headers + the switch's `libeos` mounted) is described in
-`crates/miapd-eos-sys/README.md`. `./scripts/package-swix.sh` builds the
-deployable SWIX inside it.
+with Arista's public EosSdk stubs built by `scripts/build-eossdk-stubs.sh`)
+is set up as in the README's "Building it locally". `./scripts/package-swix.sh`
+builds the deployable SWIX inside it; CI's `swix` job runs the same
+`scripts/build-swix.sh` and the sdk clippy above, per EosSdk series.
 
 ## Code conventions
 

@@ -141,13 +141,17 @@ ticker.
 ## Build, packaging, testing
 
 - Off-switch builds only (the switch has no toolchain or egress):
-  AlmaLinux 9.3 container matching the switch's glibc 2.34, EosSdk
-  headers from the matching GitHub tag, linked against the switch's own
-  `libeos.so`. Without `--features sdk` the workspace builds with a
-  stub and runs anywhere (options come from `MIAPD_*` env vars).
-- `scripts/package-swix.sh` builds the RPM and wraps it in the SWIX zip
-  layout (`manifest.txt`: `format: 1`, `primaryRpm`, sha1) inside the
-  container.
+  AlmaLinux 9.3 container matching the switch's glibc 2.34, linked
+  against Arista's public EosSdk stubs built from the series' GitHub tag
+  (`scripts/build-eossdk-stubs.sh`). The stub SONAME is pinned to
+  `libeos.so.<major>.<minor>`, so the switch loads its real libeos and a
+  mismatched series fails at load time. Without `--features sdk` the
+  workspace builds with a stub backend and runs anywhere (options come
+  from `MIAPD_*` env vars).
+- `scripts/build-swix.sh` builds the RPM (release `1.sdk<series>`) and
+  wraps it in the SWIX zip layout (`manifest.txt`: `format: 1`,
+  `primaryRpm`, sha1); `scripts/package-swix.sh` runs it in the local
+  container, CI's `swix` job per EosSdk series in its matrix.
 - Unit tests run against `MockEosControl` (records the exact op
   sequence) and `MockLeaseStore`; DHCPv6 golden-packet tests against a
   mock transport.

@@ -1,8 +1,10 @@
-# Checks live in the justfile (`just ci`); this workflow only provides the
-# Nix dev shell and runs it, so CI and a local `just ci` stay identical —
-# same pinned toolchain (rust-toolchain.toml via the flake), just, cargo-deny.
-# The SWIX is not built here: it needs the switch's own libeos, which stays
-# off GitHub. Build it locally with `just package-swix`.
+# Checks live in the justfile (`just ci`); the ci job only provides the Nix
+# dev shell and runs it, so CI and a local `just ci` stay identical — same
+# pinned toolchain (rust-toolchain.toml via the flake), just, cargo-deny.
+#
+# The swix job builds the deployable SWIX against Arista's public EosSdk
+# stubs; on the switch the binary loads the real libeos with the same SONAME.
+# Version tags attach the SWIX files to the GitHub release.
 name: CI
 
 on:
@@ -23,3 +25,61 @@ jobs:
       - uses: cachix/install-nix-action@v31
       - uses: Swatinem/rust-cache@v2
       - run: nix develop --command just ci
+
+  # One SWIX per EosSdk series. A binary only loads on switches running the
+  # series it was linked against (libeos.so.<major>.<minor>), so supporting
+  # another series means adding its latest tag here.
+  swix:
+    runs-on: ubuntu-latest
+    container: almalinux:9.3  # glibc 2.34, matching EOS
+    strategy:
+      fail-fast: false
+      matrix:
+        eossdk: ['2.23.9']
+    env:
+      EOS_SDK_DIR: /opt/eossdk
+    steps:
+      - run: dnf install -y -q git gcc-c++ make autoconf automake libtool patch rpm-build zip
+      - uses: actions/checkout@v4
+      - id: stubs
+        uses: actions/cache@v4
+        with:
+          path: /opt/eossdk
+          key: eossdk-${{ matrix.eossdk }}-${{ hashFiles('scripts/build-eossdk-stubs.sh') }}
+      - if: steps.stubs.outputs.cache-hit != 'true'
+        run: ./scripts/build-eossdk-stubs.sh "${{ matrix.eossdk }}" /opt/eossdk
+      - run: |
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: eossdk-${{ matrix.eossdk }}
+      - run: cargo clippy --workspace --features sdk --all-targets -- -D warnings
+      - run: ./scripts/build-swix.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: swix-eossdk-${{ matrix.eossdk }}
+          path: target/swix/*.swix
+          if-no-files-found: error
+
+  release:
+    needs: [ci, swix]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: swix-*
+          merge-multiple: true
+          path: swix
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" swix/*.swix --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$GITHUB_REF_NAME" swix/*.swix --repo "$GITHUB_REPOSITORY" \
+              --title "$GITHUB_REF_NAME" --generate-notes
+          fi

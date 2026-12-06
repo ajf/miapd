@@ -71,12 +71,14 @@ EOS 4.33.0F, EosSdk 2.23.1):
 
 Building this crate's C++ side requires the feature `sdk` and the
 `EOS_SDK_DIR` environment variable pointing at a directory with
-`include/eos/*.h` (from the matching `EosSdk` GitHub tag) and `lib/`
-containing the target switch's own `libeos.so*` (copied off the switch —
-it's the runtime the produced binary must link against and later run
-against, not a build tool). Without `--features sdk`, this crate builds
-as an empty stub (see `src/lib.rs`) so the rest of the workspace can
-build/test without any of this present.
+`include/eos/*.h` and `lib/libeos.so*`. `scripts/build-eossdk-stubs.sh
+<version> <dir>` builds exactly that from Arista's public EosSdk tag: the
+stub library is only linked against, and on the switch the binary loads
+the real `libeos` with the same SONAME (pinned by the script to
+`libeos.so.<major>.<minor>`). Every EOS symbol the stub-linked binary needs
+was checked against the real library from an EOS 4.36.2F image. Without
+`--features sdk`, this crate builds as an empty stub (see `src/lib.rs`) so
+the rest of the workspace can build/test without any of this present.
 
 ```
 EOS_SDK_DIR=/path/to/eos_sdk_dir cargo build -p miapd-eos-sys --features sdk
@@ -92,20 +94,8 @@ switch itself has no compiler and no internet egress.
 `scripts/package-swix.sh` expects a long-running container named
 `miapd-build` (override with `MIAPD_BUILD_CONTAINER`) with the repo at
 `/workspace/miapd` and the SDK directory described above at
-`/workspace/eos_sdk_dir`:
-
-```
-podman run -d --name miapd-build \
-  -v /path/to/miapd:/workspace/miapd \
-  -v /path/to/eos_sdk_dir:/workspace/eos_sdk_dir:ro \
-  almalinux:9.3 sleep infinity
-podman exec miapd-build dnf install -y gcc-c++ make rpm-build zip
-podman exec miapd-build sh -c \
-  'curl -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable'
-```
-
-The packaging script installs `rpm-build`/`zip` itself if missing; the
-C++ toolchain and Rust must be set up once as above.
+`/workspace/eos_sdk_dir`. The root README's "Building it locally" has the
+one-time setup; CI's `swix` job does the same in a fresh container.
 
 ## `SdkBackend` and re-testing
 

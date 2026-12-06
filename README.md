@@ -54,10 +54,8 @@ Needed before the first build:
 
 - Rust >= 1.100.0
 - [`just`](https://github.com/casey/just) for the build recipes
-- For SDK-enabled builds and SWIX packaging: `podman`, plus the EOS SDK
-  headers and the switch's `libeos` — see
-  [`crates/miapd-eos-sys/README.md`](crates/miapd-eos-sys/README.md) for
-  the build-container recipe
+- For SDK-enabled builds and SWIX packaging: `podman` (see
+  [Building it locally](#building-it-locally))
 
 Or, with Nix: `nix develop` (or `direnv allow`).
 
@@ -77,65 +75,48 @@ just clippy
 
 ## Packaging
 
-```
-just package-swix   # → target/swix/miapd-<version>.x86_64.swix
-```
+CI builds the SWIX on every push, and version tags attach it to the GitHub
+release. There is one per EosSdk series, named
+`miapd-<version>-1.sdk<series>.x86_64.swix`: pick the one matching
+`show version detail | include EosSdk` on your switch (2.23 for EOS 4.33 and
+4.36). A binary built for one series will not load on another.
 
-`package-swix` builds the release binary in the build container, wraps it in an
-RPM installing `/usr/bin/miapd`, and produces the SWIX. Install it like any
-extension:
+Install it like any extension:
 
 ```
-copy scp:.../miapd-0.1.0-1.x86_64.swix extension:
-extension miapd-0.1.0-1.x86_64.swix
+copy scp:.../miapd-0.1.0-1.sdk2.23.x86_64.swix extension:
+extension miapd-0.1.0-1.sdk2.23.x86_64.swix
 copy installed-extensions boot-extensions
 ```
 
-### First time: making `package-swix` possible
+### Building it locally
 
-The SWIX binary links against the EOS SDK of the switch it will run on, and
-the switch has no compiler, so it is built off-box in a container whose glibc
-matches EOS.
+```
+just package-swix   # → target/swix/miapd-<version>-1.sdk<series>.x86_64.swix
+```
 
-Three things have to exist first:
+The binary links against Arista's public
+[EosSdk](https://github.com/aristanetworks/EosSdk) stubs; on the switch it
+loads the real `libeos` with the same SONAME, so nothing has to be copied off
+a switch. It is built in a container whose glibc matches EOS (AlmaLinux 9,
+glibc 2.34). One-time setup, from the repo root:
 
-1. **An SDK directory** with this layout:
+```
+podman run -d --name miapd-build -v "$PWD":/workspace/miapd almalinux:9.3 sleep infinity
+podman exec miapd-build dnf install -y git gcc-c++ make autoconf automake libtool patch rpm-build zip
+podman exec miapd-build sh -c \
+  'curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none'
+podman exec -w /workspace/miapd miapd-build \
+  ./scripts/build-eossdk-stubs.sh 2.23.9 /workspace/eos_sdk_dir
+```
 
-   ```
-   eos_sdk_dir/
-     include/eos/*.h     # headers from the matching EosSdk tag
-     lib/libeos.so*      # the switch's own runtime library
-   ```
+Use the latest EosSdk tag of your switch's series for the last step. rustup
+installs the toolchain pinned in `rust-toolchain.toml` on the first build.
+After that, `just package-swix` builds, packages and leaves the SWIX in
+`target/swix/`; `podman start miapd-build` revives the container later.
 
-   Find the switch's SDK version with `show version detail | include EosSdk`
-   (e.g. `2.23.1`), then:
-
-   ```
-   mkdir -p eos_sdk_dir/include eos_sdk_dir/lib
-   git clone --depth 1 --branch v2.23.1 https://github.com/aristanetworks/EosSdk
-   cp -r EosSdk/eos eos_sdk_dir/include/
-   scp admin@switch:/usr/lib64/libeos.so.2.23.1 eos_sdk_dir/lib/
-   ln -s libeos.so.2.23.1 eos_sdk_dir/lib/libeos.so
-   ```
-
-   Copy the library off the switch rather than building one.
-
-2. **The build container**, a long-running `miapd-build` with the repo at
-   `/workspace/miapd` and the SDK directory at `/workspace/eos_sdk_dir`.
-   AlmaLinux 9 carries glibc 2.34, the same as EOS (4.33 and 4.36 alike);
-   check `ldd --version` on both if you target another release.
-
-   ```
-   podman run -d --name miapd-build \
-     -v "$PWD":/workspace/miapd \
-     -v /path/to/eos_sdk_dir:/workspace/eos_sdk_dir:ro \
-     almalinux:9.3 sleep infinity
-   podman exec miapd-build dnf install -y gcc-c++ make rpm-build zip
-   podman exec miapd-build sh -c \
-     'curl -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable'
-   ```
-
-Then you should be able to run `just package-swix` to build the swix package.
+To support another EosSdk series, add its latest tag to the `swix` job's
+matrix in `.github/workflows/ci.yml`.
 
 ## Running on a switch
 
