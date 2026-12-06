@@ -13,12 +13,12 @@ name = "miapd"
 path = "src/main.rs"
 
 [features]
-sdk = ["miapd-eos/sdk"]
+sdk = ["dep:miapd-eos", "miapd-eos/sdk"]
 
 [dependencies]
 miapd-core = { workspace = true }
 miapd-dhcp = { workspace = true }
-miapd-eos = { workspace = true }
+miapd-eos = { workspace = true, optional = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
