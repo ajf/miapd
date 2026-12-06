@@ -13,10 +13,10 @@ links = "miapd_eos_shim"
 # Off by default so the workspace builds without the EOS SDK present.
 # Enable on-switch, with EOS_SDK_DIR pointing at the installed SDK
 # headers/libs (see docs/design.md §6, §15 and this crate's README).
-sdk = []
+sdk = ["dep:cxx"]
 
 [dependencies]
-cxx = { workspace = true }
+cxx = { workspace = true, optional = true }
 
 [build-dependencies]
 cxx-build = { workspace = true }

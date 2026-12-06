@@ -13,7 +13,6 @@ ipnet = { workspace = true }
 thiserror = { workspace = true }
 rusqlite = { workspace = true }
 async-trait = { workspace = true }
-tracing = { workspace = true }
 tokio = { workspace = true }
 
 [dev-dependencies]

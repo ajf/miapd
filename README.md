@@ -40,16 +40,16 @@ crates/
 
 Needed before the first build:
 
-- Rust >= 1.92.0
+- Rust >= 1.100.0
 - [`just`](https://github.com/casey/just) for the build recipes
-
-Or, with Nix: `nix develop` (or `direnv allow`) gives a shell with the
-toolchain pinned in `rust-toolchain.toml`, `just` and `cargo-deny`; every
-recipe under [Building](#building) works from there.
 - For SDK-enabled builds and SWIX packaging: `podman`, plus the EOS SDK
   headers and the switch's `libeos` — see
   [`crates/miapd-eos-sys/README.md`](crates/miapd-eos-sys/README.md) for
   the build-container recipe
+
+Or, with Nix: `nix develop` (or `direnv allow`) gives a shell with the
+toolchain pinned in `rust-toolchain.toml`, `just` and `cargo-deny`; every
+recipe under [Building](#building) works from there.
 
 Known working hardware:
 

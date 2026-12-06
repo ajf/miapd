@@ -1,5 +1,8 @@
 [graph]
 targets = []
+# The shipped binary is the SDK build; check its feature-gated deps (cxx and
+# the EOS crates) too, not just the default stub graph.
+all-features = true
 
 [licenses]
 allow = [
