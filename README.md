@@ -24,7 +24,7 @@ Design doc: [`docs/design.md`](docs/design.md).
 
 - Acquires a delegated prefix via DHCPv6 (IA_PD) and keeps it renewed
 - Allocates a smaller prefix from the delegation to each configured
-  downstream interface, addressing the switch itself on each
+  downstream interface
 - Drives EOS's native router advertisements so downstream hosts
   autoconfigure
 - Migrates gracefully when the delegation changes: new prefix installed
@@ -41,9 +41,9 @@ Design doc: [`docs/design.md`](docs/design.md).
 crates/
   miapd/           binary crate — daemon entrypoint, config, wiring
   miapd-core/      domain types, PrefixPlanner, LeaseStore, EosControl trait
-  miapd-dhcp/      DHCPv6 IA_PD client state machine (RFC 8415, dhcproto)
+  miapd-dhcp/      DHCPv6 IA_PD client state machine
   miapd-eos/       real EosControl impl: SDK backend + eAPI backend
-  miapd-eos-sys/   cxx bridge + C++ shim to the EOS SDK (feature-gated)
+  miapd-eos-sys/   cxx bridge + C++ shim to the EOS SDK
 ```
 
 ## Requirements
@@ -57,9 +57,7 @@ Needed before the first build:
   [`crates/miapd-eos-sys/README.md`](crates/miapd-eos-sys/README.md) for
   the build-container recipe
 
-Or, with Nix: `nix develop` (or `direnv allow`) gives a shell with the
-toolchain pinned in `rust-toolchain.toml`, `just` and `cargo-deny`; every
-recipe under [Building](#building) works from there.
+Or, with Nix: `nix develop` (or `direnv allow`).
 
 Known working hardware:
 
@@ -81,10 +79,9 @@ just clippy
 just package-swix   # → target/swix/miapd-<version>.x86_64.swix
 ```
 
-`package-swix` builds the release binary in the build container, wraps it
-in an RPM installing `/usr/bin/miapd`, and produces the SWIX (a stored zip
-of `manifest.txt` + the RPM — the same layout the on-switch
-`/usr/bin/swix create` tool emits). Install it like any extension:
+`package-swix` builds the release binary in the build container, wraps it in an
+RPM installing `/usr/bin/miapd`, and produces the SWIX. Install it like any
+extension:
 
 ```
 copy scp:.../miapd-0.1.0-1.x86_64.swix extension:
@@ -92,10 +89,55 @@ extension miapd-0.1.0-1.x86_64.swix
 copy installed-extensions boot-extensions
 ```
 
+### First time: making `package-swix` possible
+
+The SWIX binary links against the EOS SDK of the switch it will run on, and
+the switch has no compiler, so it is built off-box in a container whose glibc
+matches EOS.
+
+Three things have to exist first:
+
+1. **An SDK directory** with this layout:
+
+   ```
+   eos_sdk_dir/
+     include/eos/*.h     # headers from the matching EosSdk tag
+     lib/libeos.so*      # the switch's own runtime library
+   ```
+
+   Find the switch's SDK version with `show version detail | include EosSdk`
+   (e.g. `2.23.1`), then:
+
+   ```
+   mkdir -p eos_sdk_dir/include eos_sdk_dir/lib
+   git clone --depth 1 --branch v2.23.1 https://github.com/aristanetworks/EosSdk
+   cp -r EosSdk/eos eos_sdk_dir/include/
+   scp admin@switch:/usr/lib64/libeos.so.2.23.1 eos_sdk_dir/lib/
+   ln -s libeos.so.2.23.1 eos_sdk_dir/lib/libeos.so
+   ```
+
+   Copy the library off the switch rather than building one.
+
+2. **The build container**, a long-running `miapd-build` with the repo at
+   `/workspace/miapd` and the SDK directory at `/workspace/eos_sdk_dir`.
+   AlmaLinux 9 carries glibc 2.34, the same as EOS (4.33 and 4.36 alike);
+   check `ldd --version` on both if you target another release.
+
+   ```
+   podman run -d --name miapd-build \
+     -v "$PWD":/workspace/miapd \
+     -v /path/to/eos_sdk_dir:/workspace/eos_sdk_dir:ro \
+     almalinux:9.3 sleep infinity
+   podman exec miapd-build dnf install -y gcc-c++ make rpm-build zip
+   podman exec miapd-build sh -c \
+     'curl -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable'
+   ```
+
+Then you should be able to run `just package-swix` to build the swix package.
+
 ## Running on a switch
 
-The daemon needs eAPI's local unix-socket endpoint enabled (no network
-listener required):
+The daemon needs eAPI's local unix-socket endpoint enabled:
 
 ```
 management api http-commands
@@ -103,8 +145,7 @@ management api http-commands
    no shutdown
 ```
 
-Then register it as an EOS daemon (the binary name must not contain
-dashes — EOS rejects them):
+Then register it as an EOS daemon:
 
 ```
 daemon miapd
@@ -115,9 +156,6 @@ daemon miapd
    option max-drain-seconds value 60
    no shutdown
 ```
-
-Don't configure static IPv6 addresses on managed downstream interfaces —
-they'd displace the delegated address.
 
 ## License
 
