@@ -1,0 +1,191 @@
+.Dd December 6, 2026
+.Dt MIAPD 8
+.Os
+.Sh NAME
+.Nm miapd
+.Nd DHCPv6 prefix delegation client for Arista EOS
+.Sh SYNOPSIS
+.Bd -literal
+daemon miapd
+   exec /usr/bin/miapd
+   option upstream-interface value \fIinterface\fP
+   option prefix-hint-length value \fIlength\fP
+   option downstream value \fIinterface\fP:\fIprefix-offset\fP[:\fIhost-offset\fP][,...]
+   [option max-drain-seconds value \fIseconds\fP]
+   [option rapid-commit value true|false]
+   no shutdown
+.Ed
+.Sh DESCRIPTION
+.Nm
+requests a delegated IPv6 prefix (IA_PD) from an upstream DHCPv6 server,
+gives each configured downstream interface one /64 out of it, assigns the
+switch an address in each, and has EOS advertise those /64s so hosts
+autoconfigure.
+It keeps the delegation renewed, and when the upstream hands out a new
+prefix it installs the new one first, deprecates the old one and withdraws
+it after a drain window.
+.Pp
+.Nm
+runs as an EOS SDK agent under ProcMgr.
+It takes no command-line arguments: it is configured with agent options in
+the
+.Ic daemon miapd
+block, and reports its state in
+.Ic show daemon miapd .
+Option changes apply while it runs, without a restart.
+.Sh OPTIONS
+.Bl -tag -width Ds
+.It Cm upstream-interface Ar interface
+Interface to request the delegation on, toward the provider.
+Required.
+.It Cm prefix-hint-length Ar length
+Delegation size to ask for, 1 to 64.
+Required.
+The upstream may delegate a different size.
+.It Cm downstream Ar entry Ns Op , Ns Ar entry ...
+Interfaces to number from the delegation; see
+.Sx DOWNSTREAM ENTRIES .
+Required.
+.It Cm max-drain-seconds Ar seconds
+How long an old prefix stays advertised, deprecated, after the delegation
+changes or a downstream is removed.
+Default 3600.
+.It Cm rapid-commit Cm true Ns | Ns Cm false
+Accepted but not yet sent to the server.
+Default false.
+.El
+.Pp
+An invalid configuration is rejected: the previous one keeps running and
+the reason appears as
+.Cm last-error .
+Changing
+.Cm upstream-interface ,
+.Cm prefix-hint-length
+or
+.Cm rapid-commit
+rebuilds the DHCPv6 client in place and resumes the lease.
+.Sh DOWNSTREAM ENTRIES
+Each entry is
+.Ar interface : Ns Ar prefix-offset Ns Op : Ns Ar host-offset :
+.Bl -tag -width Ds
+.It Ar interface
+EOS interface name, such as
+.Li Vlan100
+or
+.Li Ethernet1 .
+.It Ar prefix-offset
+Which /64 of the delegation the interface gets, in decimal:
+0 is the first.
+.It Ar host-offset
+The switch's address within that /64, in hexadecimal.
+Default 1.
+.El
+.Pp
+Interfaces and prefix offsets must each be unique, and every offset must
+fit inside the prefix actually delegated: a /60 holds 16 /64s, offsets 0
+to 15.
+An offset that does not fit is rejected and reported as
+.Cm last-error .
+.Sh STATUS
+.Ic show daemon miapd
+lists:
+.Bl -tag -width Ds
+.It Cm state
+Soliciting, Requesting, Bound, Renewing or Rebinding.
+.It Cm prefix
+The delegated prefix and its lifetimes, or
+.Dq none (lease lost) .
+.It Cm downstream\&: Ns Ar interface
+The /64, switch address and lifetimes on each downstream interface.
+.It Cm last-renewal
+Time of the last acquisition or renewal.
+.It Cm last-server-response
+What the server said in its most recent Advertise or Reply, including
+refusals.
+.It Cm last-error
+The most recent configuration or apply error.
+Cleared on the next success.
+.El
+.Sh ENVIRONMENT
+.Bl -tag -width Ds
+.It Ev MIAPD_DB_PATH
+Lease database path, overriding the default below.
+.It Ev RUST_LOG
+Log filter.
+Without it,
+.Nm
+logs at debug level, since ProcMgr offers no practical way to set it.
+.It Ev MIAPD_UPSTREAM_INTERFACE , MIAPD_PREFIX_HINT_LENGTH , MIAPD_DOWNSTREAM , MIAPD_MAX_DRAIN_SECONDS , MIAPD_RAPID_COMMIT
+Builds without the
+.Cm sdk
+feature, used for local testing, read their options from these instead of
+EOS.
+.El
+.Sh FILES
+.Bl -tag -width Ds
+.It Pa /usr/bin/miapd
+The daemon, installed by the miapd SWIX extension.
+.It Pa /mnt/flash/miapd/miapd.db
+Lease, client identity (DUID) and migration state.
+It lives on flash so that after a reload
+.Nm
+resumes the lease with the same identity, and upstreams usually return the
+same prefix.
+.It Pa /var/run/command-api.sock
+eAPI unix socket, through which
+.Nm
+writes interface addresses and router-advertisement prefixes.
+.El
+.Sh EXAMPLES
+Enable the eAPI unix socket, which
+.Nm
+requires:
+.Bd -literal -offset indent
+management api http-commands
+   protocol unix-socket
+   no shutdown
+.Ed
+.Pp
+Request a /56 on Vlan6 and number Vlan100 and Vlan200 from it:
+.Bd -literal -offset indent
+daemon miapd
+   exec /usr/bin/miapd
+   option upstream-interface value Vlan6
+   option prefix-hint-length value 56
+   option downstream value Vlan100:0:1,Vlan200:2:beef
+   no shutdown
+.Ed
+.Pp
+With a delegated 2001:db8:0:a0::/60, Vlan100 gets 2001:db8:0:a0::1/64 and
+Vlan200 gets 2001:db8:0:a2::beef/64.
+.Pp
+Keep the extension across reloads:
+.Bd -literal -offset indent
+copy installed-extensions boot-extensions
+.Ed
+.Sh STANDARDS
+.Rs
+.%T Dynamic Host Configuration Protocol for IPv6 (DHCPv6)
+.%R RFC 8415
+.Re
+.Rs
+.%T IPv6 Stateless Address Autoconfiguration
+.%R RFC 4862
+.Re
+.Sh CAVEATS
+.Nm
+owns IPv6 addressing on its downstream interfaces: do not configure static
+IPv6 addresses or
+.Ic ipv6 nd prefix
+entries there by hand.
+.Pp
+It manages addresses and router advertisements only.
+IPv6 routing, the upstream interface's link-local address
+.Pq Ic ipv6 enable
+and the switch's own default route are configured separately.
+.Pp
+Without
+.Ic copy installed-extensions boot-extensions
+the extension, and so
+.Nm ,
+is gone after the next reload.

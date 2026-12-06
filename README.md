@@ -18,7 +18,8 @@ miapd acquires a delegation, hands out smaller allocations to your
 downstream interfaces, and keeps addressing and router advertisements in
 sync so hosts autoconfigure — even when the upstream delegation changes.
 
-Design doc: [`docs/design.md`](docs/design.md).
+Design doc: [`docs/design.md`](docs/design.md). Manual page:
+[`docs/miapd.8`](docs/miapd.8) (`just man`).
 
 ## Features
 

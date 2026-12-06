@@ -32,6 +32,10 @@ test:
 deny:
     cargo deny check licenses
 
+# Read the miapd(8) manual page.
+man:
+    man ./docs/miapd.8
+
 # Package the release binary as a SWIX extension (RPM inside SWIX).
 # Builds inside the miapd-build container (see crates/miapd-eos-sys/README.md).
 package-swix:
