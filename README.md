@@ -1,6 +1,16 @@
-# miapd
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
+    <img src="assets/logo.svg" alt="miapd" width="250" height="90">
+  </picture>
+</p>
 
-`miapd` — the IA_PD that's *Missing In Arista*.
+<p align="center">The IA_PD that's <em>Missing In Arista</em>: DHCPv6 prefix delegation for EOS</p>
+
+<p align="center">
+  <a href="https://github.com/ajf/miapd/tags"><img src="https://img.shields.io/github/v/tag/ajf/miapd?style=flat-square&label=version&cacheSeconds=3600" alt="Latest version"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue?style=flat-square" alt="License: GPL-3.0-or-later"></a>
+</p>
 
 A DHCPv6 Prefix Delegation client daemon for Arista EOS. Point it at an
 upstream that delegates IPv6 prefixes and your switch renumbers itself:

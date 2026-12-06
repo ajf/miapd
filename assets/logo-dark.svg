@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 250 90" width="250" height="90" role="img" aria-label="miapd">
+  <title>miapd</title>
+  <!-- Dark-theme variant, selected by <picture> in the README. The lit slot and
+       its hosts can glow harder against a dark page than they can on white,
+       which is why there are two files rather than one compromise palette. -->
+  <defs>
+    <linearGradient id="block" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#6FE3D4"/>
+      <stop offset="100%" stop-color="#3CC4B3"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#7BEBDC" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#4FD1C0" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <g transform="translate(6,0)">
+    <!-- the delegated prefix -->
+    <rect x="27" y="20" width="24" height="11" rx="2.5" fill="url(#block)"/>
+    <!-- trunk and bus -->
+    <path d="M 39 31 L 39 40 M 22.5 40 L 55.5 40 M 22.5 40 L 22.5 46 M 33.5 40 L 33.5 46 M 44.5 40 L 44.5 46 M 55.5 40 L 55.5 46"
+          stroke="#B8C2CE" stroke-width="1.6" stroke-linecap="round" fill="none"/>
+    <!-- /64 slots: first in use, the rest free -->
+    <ellipse cx="22.5" cy="50" rx="9" ry="7" fill="url(#glow)"/>
+    <rect x="18" y="46" width="9" height="8" rx="1.8" fill="#4FD1C0"/>
+    <rect x="29.4" y="46.4" width="8.2" height="7.2" rx="1.6" fill="none" stroke="#B8C2CE" stroke-opacity="0.5" stroke-width="1.2"/>
+    <rect x="40.4" y="46.4" width="8.2" height="7.2" rx="1.6" fill="none" stroke="#B8C2CE" stroke-opacity="0.5" stroke-width="1.2"/>
+    <rect x="51.4" y="46.4" width="8.2" height="7.2" rx="1.6" fill="none" stroke="#B8C2CE" stroke-opacity="0.5" stroke-width="1.2"/>
+    <!-- hosts autoconfiguring from the lit /64 -->
+    <path d="M 22.5 54 L 22.5 60 M 17 60 L 28 60 M 17 60 L 17 64 M 22.5 60 L 22.5 64 M 28 60 L 28 64"
+          stroke="#4FD1C0" stroke-opacity="0.75" stroke-width="1.1" stroke-linecap="round" fill="none"/>
+    <circle cx="17" cy="66.5" r="2.1" fill="#4FD1C0" fill-opacity="0.85"/>
+    <circle cx="22.5" cy="66.5" r="2.1" fill="#4FD1C0" fill-opacity="0.85"/>
+    <circle cx="28" cy="66.5" r="2.1" fill="#4FD1C0" fill-opacity="0.85"/>
+    <line x1="14" y1="74.5" x2="62" y2="74.5" stroke="#B8C2CE" stroke-opacity="0.3"
+          stroke-width="1.2" stroke-linecap="round"/>
+  </g>
+
+  <text x="88" y="54"
+        font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif"
+        font-size="35" font-weight="600" letter-spacing="-0.8">
+    <tspan fill="#4FD1C0">mia</tspan><tspan fill="#D4DCE5">pd</tspan>
+  </text>
+
+  <text x="90" y="70"
+        font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif"
+        font-size="7.6" font-weight="500" letter-spacing="1.25" fill="#98A3AF">
+    DHCPv6-PD FOR ARISTA EOS
+  </text>
+</svg>
