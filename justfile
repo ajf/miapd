@@ -3,6 +3,9 @@ set shell := ["bash", "-uc"]
 # Default target: format check, lint, test.
 default: fmt-check clippy test
 
+# Everything CI checks; .github/workflows/ci.yml runs exactly this.
+ci: fmt-check clippy test deny
+
 # Build the workspace without the EOS SDK (stub miapd-eos-sys backend).
 build:
     cargo build --workspace

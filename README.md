@@ -8,6 +8,7 @@
 <p align="center">The IA_PD that's <em>Missing In Arista</em>: DHCPv6 prefix delegation for EOS</p>
 
 <p align="center">
+  <a href="https://github.com/ajf/miapd/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/ajf/miapd/ci.yml?branch=master&style=flat-square&label=ci" alt="CI status"></a>
   <a href="https://github.com/ajf/miapd/tags"><img src="https://img.shields.io/github/v/tag/ajf/miapd?style=flat-square&label=version&cacheSeconds=3600" alt="Latest version"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue?style=flat-square" alt="License: GPL-3.0-or-later"></a>
 </p>
