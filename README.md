@@ -81,13 +81,36 @@ release. There is one per EosSdk series, named
 `show version detail | include EosSdk` on your switch (2.23 for EOS 4.33 and
 4.36). A binary built for one series will not load on another.
 
-Install it like any extension:
+Download it from the release:
 
 ```
-copy scp:.../miapd-0.1.0-1.sdk2.23.x86_64.swix extension:
-extension miapd-0.1.0-1.sdk2.23.x86_64.swix
+gh release download v<version> -R ajf/miapd -p '*sdk<series>*'
+```
+
+Install:
+
+```
+copy scp:.../miapd-<version>-1.sdk<series>.x86_64.swix extension:
+extension miapd-<version>-1.sdk<series>.x86_64.swix
 copy installed-extensions boot-extensions
 ```
+
+Upgrade:
+
+```
+copy scp:.../miapd-<new>-1.sdk<series>.x86_64.swix extension:
+no extension miapd-<old>-1.sdk<series>.x86_64.swix
+extension miapd-<new>-1.sdk<series>.x86_64.swix
+configure
+daemon miapd
+shutdown
+no shutdown
+end
+copy installed-extensions boot-extensions
+```
+
+Shutting the daemon down leaves its interface config in place, and the new
+binary resumes the persisted lease.
 
 ### Building it locally
 
