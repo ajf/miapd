@@ -92,6 +92,7 @@ lists:
 .Bl -tag -width Ds
 .It Cm state
 Soliciting, Requesting, Bound, Renewing or Rebinding.
+Published as soon as the agent starts; a resumed lease starts Bound.
 .It Cm prefix
 The delegated prefix and its lifetimes, or
 .Dq none (lease lost) .
@@ -99,6 +100,8 @@ The delegated prefix and its lifetimes, or
 The /64, switch address and lifetimes on each downstream interface.
 .It Cm last-renewal
 Time of the last acquisition or renewal.
+A resumed lease republishes its prefix, downstream and renewal fields at
+startup.
 .It Cm last-server-response
 What the server said in its most recent Advertise or Reply, including
 refusals.

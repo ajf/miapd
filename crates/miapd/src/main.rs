@@ -157,12 +157,15 @@ async fn main() -> anyhow::Result<()> {
         );
 
         let (events_tx, events_rx) = mpsc::channel(16);
-        let (state_tx, state_rx) = watch::channel(miapd_dhcp::ClientStateName::Soliciting);
+        let (state_tx, state_rx) = watch::channel(dhcp_client.state.name());
         let (response_tx, response_rx) = watch::channel(None);
         let dhcp_handle =
             tokio::spawn(dhcp_client.run(transport, events_tx, state_tx, response_tx));
 
         let daemon = Daemon::new(config, eos.clone(), store.clone());
+        // Before reconciliation: its eAPI calls can be slow at switch
+        // boot, and `show daemon miapd` would show no status meanwhile.
+        daemon.publish_state(*state_rx.borrow()).await;
         // Non-fatal: exiting here would put ProcMgr in a restart loop on
         // any persistent Sysdb conflict (observed on hardware), and the
         // next lease event re-applies the desired state anyway.

@@ -158,6 +158,16 @@ impl<E: EosControl + ?Sized, S: LeaseStore + ?Sized> Daemon<E, S> {
         for plan in &diff.to_apply {
             self.install_plan(plan).await?;
         }
+        // Sysdb status doesn't survive a reboot, and a resumed lease
+        // emits no lease event until its first renewal.
+        self.publish_lease_fields(
+            &lease.delegated_prefix,
+            lease.valid_lifetime,
+            lease.preferred_lifetime,
+            lease.acquired_at,
+            &desired,
+        )
+        .await;
 
         // Resume any migration that was in flight when the daemon last
         // stopped — a restart mid-migration resumes deterministically.
@@ -232,20 +242,40 @@ impl<E: EosControl + ?Sized, S: LeaseStore + ?Sized> Daemon<E, S> {
         }
     }
 
+    /// Publish the DHCPv6 client's state.
+    pub async fn publish_state(&self, state: ClientStateName) {
+        self.publish(StatusKey::State, &state.to_string()).await;
+    }
+
     /// Publish the delegated prefix, the per-interface assignments,
     /// and the time of this acquisition/renewal.
     async fn publish_lease_status(&self, snapshot: &LeaseSnapshot, plans: &[DownstreamPlan]) {
+        self.publish_lease_fields(
+            &snapshot.prefix,
+            snapshot.valid,
+            snapshot.preferred,
+            SystemTime::now(),
+            plans,
+        )
+        .await;
+    }
+
+    async fn publish_lease_fields(
+        &self,
+        prefix: &DelegatedPrefix,
+        valid: ValidLifetime,
+        preferred: PreferredLifetime,
+        renewed_at: SystemTime,
+        plans: &[DownstreamPlan],
+    ) {
         self.publish(
             StatusKey::Prefix,
-            &format!(
-                "{} (valid {}, preferred {})",
-                snapshot.prefix, snapshot.valid, snapshot.preferred
-            ),
+            &format!("{prefix} (valid {valid}, preferred {preferred})"),
         )
         .await;
         self.publish(
             StatusKey::LastRenewal,
-            &humantime::format_rfc3339_seconds(SystemTime::now()).to_string(),
+            &humantime::format_rfc3339_seconds(renewed_at).to_string(),
         )
         .await;
         self.publish_downstream_plans(plans).await;
@@ -655,8 +685,7 @@ impl<E: EosControl + ?Sized, S: LeaseStore + ?Sized> Daemon<E, S> {
     ) -> RunExit {
         let mut drain_ticker = tokio::time::interval(Duration::from_secs(30));
         let initial_state = *state_rx.borrow_and_update();
-        self.publish(StatusKey::State, &initial_state.to_string())
-            .await;
+        self.publish_state(initial_state).await;
         let mut state_alive = true;
         let mut options_alive = true;
         let mut responses_alive = true;
@@ -700,7 +729,7 @@ impl<E: EosControl + ?Sized, S: LeaseStore + ?Sized> Daemon<E, S> {
                     match changed {
                         Ok(()) => {
                             let state = *state_rx.borrow_and_update();
-                            self.publish(StatusKey::State, &state.to_string()).await;
+                            self.publish_state(state).await;
                         }
                         // The client task is gone (shutdown); stop
                         // selecting on this branch rather than spinning.
@@ -988,6 +1017,52 @@ mod tests {
         assert!(ops.iter().any(
             |op| matches!(op, EosOp::RemoveAddress { address, .. } if *address == stale_addr)
         ));
+    }
+
+    #[tokio::test]
+    async fn reconcile_startup_publishes_resumed_lease_status() {
+        let d = daemon(test_config(1800));
+        let acquired_at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_796_778_213);
+        d.store
+            .save_lease(&Lease {
+                server_duid: miapd_core::types::Duid::new(vec![9, 9, 9]),
+                iaid: Iaid::new(1),
+                delegated_prefix: DelegatedPrefix::new("2001:db8:abcd::/56".parse().unwrap()),
+                t1: miapd_core::lease::LeaseTimer::Seconds(900),
+                t2: miapd_core::lease::LeaseTimer::Seconds(1440),
+                preferred_lifetime: PreferredLifetime(LifetimeSeconds::Finite(1800)),
+                valid_lifetime: ValidLifetime(LifetimeSeconds::Finite(3600)),
+                acquired_at,
+            })
+            .unwrap();
+
+        d.reconcile_startup().await.unwrap();
+
+        let statuses = status_sets(d.eos.ops());
+        let get = |key: &str| {
+            statuses
+                .iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.clone())
+                .unwrap_or_else(|| panic!("status key {key:?} not published"))
+        };
+        assert_eq!(
+            get("prefix"),
+            "2001:db8:abcd::/56 (valid 3600s, preferred 1800s)"
+        );
+        assert_eq!(
+            get("downstream:Ethernet1"),
+            "2001:db8:abcd::/64 addr 2001:db8:abcd::1 (valid 3600s, preferred 1800s)"
+        );
+        // The lease's own acquisition time, not the restart's.
+        assert_eq!(get("last-renewal"), "2026-12-09T01:03:33Z");
+    }
+
+    #[tokio::test]
+    async fn reconcile_startup_without_lease_publishes_nothing() {
+        let d = daemon(test_config(1800));
+        d.reconcile_startup().await.unwrap();
+        assert!(status_sets(d.eos.ops()).is_empty());
     }
 
     #[tokio::test]

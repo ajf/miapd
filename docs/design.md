@@ -113,7 +113,11 @@ the record cleared, never wedging the daemon.
 | `last-error` | most recent config/apply error; deleted on the next successful apply, reload, or startup reconcile |
 | `last-server-response` | what the upstream said in its most recent Advertise/Reply (prefix + T1/T2 + lifetimes, or the rejection status), timestamped |
 
-Status values persist in Sysdb until overwritten or deleted.
+Status values persist in Sysdb until overwritten or deleted, but not
+across a switch reboot. Startup publishes `state` before reconciling
+(its eAPI calls are slow while the switch boots) and republishes a
+resumed lease's `prefix`, `downstream:*` and `last-renewal`, the latter
+being the lease's own acquisition time.
 
 ## Persistence
 
