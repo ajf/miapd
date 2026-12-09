@@ -118,11 +118,7 @@ binary resumes the persisted lease.
 just package-swix   # → target/swix/miapd-<version>-1.sdk<series>.x86_64.swix
 ```
 
-The binary links against Arista's public
-[EosSdk](https://github.com/aristanetworks/EosSdk) stubs; on the switch it
-loads the real `libeos` with the same SONAME, so nothing has to be copied off
-a switch. It is built in a container whose glibc matches EOS (AlmaLinux 9,
-glibc 2.34). One-time setup, from the repo root:
+Build container:
 
 ```
 podman run -d --name miapd-build -v "$PWD":/workspace/miapd almalinux:9.3 sleep infinity
@@ -133,10 +129,9 @@ podman exec -w /workspace/miapd miapd-build \
   ./scripts/build-eossdk-stubs.sh 2.23.9 /workspace/eos_sdk_dir
 ```
 
-Use the latest EosSdk tag of your switch's series for the last step. rustup
-installs the toolchain pinned in `rust-toolchain.toml` on the first build.
-After that, `just package-swix` builds, packages and leaves the SWIX in
-`target/swix/`; `podman start miapd-build` revives the container later.
+Use the latest EosSdk tag of your switch's series for the last step. After
+that, `just package-swix` builds, packages and leaves the SWIX in
+`target/swix/`.
 
 To support another EosSdk series, add its latest tag to the `swix` job's
 matrix in `.github/workflows/ci.yml`.
