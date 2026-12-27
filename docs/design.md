@@ -28,6 +28,11 @@ SWIX (RPM in a stored zip) installing `/usr/bin/miapd`.
 
 - Solicit → Advertise → Request → Reply; RFC 8415 §15 retransmission
   timing; Renew at T1, Rebind at T2, re-solicit on expiry.
+- Only the retransmission timer sends. Each exchange keeps one xid
+  across its retransmissions; replies with another xid, undecodable
+  datagrams and refusals (an Advertise with NoPrefixAvail) are dropped
+  without resending. Resending per refusal used to flood a refusing
+  server at ~300 Solicits/s.
 - T1/T2 = 0 (server says client chooses) → 0.5 / 0.8 × preferred.
 - Multi-IAPrefix Replies (RFC 8415 §18.2.10.1): live prefix preferred,
   longest valid lifetime wins; a changed prefix emits a `Changed` event
