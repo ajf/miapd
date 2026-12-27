@@ -89,12 +89,24 @@ impl Dhcp6Transport for UdpTransport {
     }
 }
 
+/// A canned inbound datagram for [`MockTransport`].
+enum MockIncoming {
+    /// Delivered byte-for-byte.
+    Verbatim(Vec<u8>),
+    /// A server reply: its transaction id is overwritten with that of the
+    /// most recent send when it is delivered, as a real server would
+    /// echo it.
+    Reply(Vec<u8>),
+}
+
 /// Hardware-free transport for state-machine tests: a queue of canned
-/// inbound datagrams and a record of everything sent.
+/// inbound datagrams and a record of everything sent. `recv` on an empty
+/// queue waits out its timeout, so tests that need timing run under
+/// tokio's paused clock.
 #[derive(Default)]
 pub struct MockTransport {
     outgoing: std::sync::Mutex<Vec<Vec<u8>>>,
-    incoming: std::sync::Mutex<std::collections::VecDeque<Vec<u8>>>,
+    incoming: std::sync::Mutex<std::collections::VecDeque<MockIncoming>>,
 }
 
 impl MockTransport {
@@ -102,12 +114,21 @@ impl MockTransport {
         Self::default()
     }
 
-    /// Queue a datagram to be returned by the next `recv`.
+    /// Queue a datagram to be returned unchanged by a later `recv`.
     pub fn push_incoming(&self, datagram: Vec<u8>) {
         self.incoming
             .lock()
             .expect("mock transport mutex poisoned")
-            .push_back(datagram);
+            .push_back(MockIncoming::Verbatim(datagram));
+    }
+
+    /// Queue an encoded server message that answers whatever the client
+    /// sent last (see [`MockIncoming::Reply`]).
+    pub fn push_reply(&self, datagram: Vec<u8>) {
+        self.incoming
+            .lock()
+            .expect("mock transport mutex poisoned")
+            .push_back(MockIncoming::Reply(datagram));
     }
 
     /// Everything sent so far, in order.
@@ -129,12 +150,29 @@ impl Dhcp6Transport for MockTransport {
         Ok(())
     }
 
-    async fn recv(&self, _timeout: Duration) -> io::Result<Option<Vec<u8>>> {
-        Ok(self
+    async fn recv(&self, timeout: Duration) -> io::Result<Option<Vec<u8>>> {
+        let next = self
             .incoming
             .lock()
             .expect("mock transport mutex poisoned")
-            .pop_front())
+            .pop_front();
+        match next {
+            Some(MockIncoming::Verbatim(datagram)) => Ok(Some(datagram)),
+            Some(MockIncoming::Reply(mut datagram)) => {
+                // DHCPv6 header: msg-type (1 byte), then the 3-byte xid.
+                let outgoing = self.outgoing.lock().expect("mock transport mutex poisoned");
+                if let (Some(last), true) = (outgoing.last(), datagram.len() >= 4) {
+                    if last.len() >= 4 {
+                        datagram[1..4].copy_from_slice(&last[1..4]);
+                    }
+                }
+                Ok(Some(datagram))
+            }
+            None => {
+                tokio::time::sleep(timeout).await;
+                Ok(None)
+            }
+        }
     }
 }
 
@@ -142,7 +180,7 @@ impl Dhcp6Transport for MockTransport {
 mod tests {
     use super::*;
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn mock_transport_records_sends_and_replays_incoming() {
         let transport = MockTransport::new();
         transport.send(&[1, 2, 3]).await.unwrap();

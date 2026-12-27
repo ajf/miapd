@@ -172,8 +172,8 @@ impl ClientState {
 #[derive(Debug)]
 pub enum StepOutcome {
     /// The message didn't apply to the current state (wrong type, no
-    /// usable prefix, xid mismatch left to the caller to check) — ignore
-    /// and keep waiting/retransmitting.
+    /// usable prefix) — ignore and keep waiting/retransmitting. The xid
+    /// is checked by the caller before this is consulted.
     Ignored,
     /// The state machine moved to `next`, optionally emitting a
     /// `LeaseEvent` for the daemon core.
@@ -375,6 +375,13 @@ impl Dhcp6Client {
     /// Renewing, or Rebinding), until the state's enum variant changes
     /// (a reply was processed) or the retransmission schedule is
     /// exhausted.
+    ///
+    /// Only the retransmission timer triggers a send. A datagram that
+    /// doesn't move the state machine — another transaction's xid, an
+    /// Advertise carrying NoPrefixAvail, anything undecodable — is
+    /// dropped and the wait resumes for the rest of the interval;
+    /// resending on every such datagram turns a server that answers
+    /// with a refusal into a packet storm.
     async fn run_phase(
         &mut self,
         transport: &dyn Dhcp6Transport,
@@ -384,8 +391,10 @@ impl Dhcp6Client {
     ) -> PhaseOutcome {
         let phase_start = Instant::now();
         let starting = std::mem::discriminant(&self.state);
+        // One transaction per phase: retransmissions keep the xid, so a
+        // late reply to an earlier send still matches.
+        let xid: [u8; 3] = rand::random();
         loop {
-            let xid: [u8; 3] = rand::random();
             if let Some(msg) = self.message_to_send(xid, phase_start.elapsed()) {
                 let mut buf = Vec::new();
                 if msg.encode(&mut Encoder::new(&mut buf)).is_ok() {
@@ -395,9 +404,20 @@ impl Dhcp6Client {
                 }
             }
 
-            match transport.recv(timer.current()).await {
-                Ok(Some(bytes)) => {
-                    if let Ok(reply) = v6::Message::decode(&mut Decoder::new(&bytes)) {
+            let deadline = Instant::now() + timer.current();
+            loop {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    break;
+                }
+                match transport.recv(remaining).await {
+                    Ok(Some(bytes)) => {
+                        let Ok(reply) = v6::Message::decode(&mut Decoder::new(&bytes)) else {
+                            continue;
+                        };
+                        if reply.xid() != xid {
+                            continue;
+                        }
                         if let Some(response) = ServerResponse::describe(&reply) {
                             let _ = response_tx.send(Some(response));
                         }
@@ -411,13 +431,19 @@ impl Dhcp6Client {
                             }
                         }
                     }
-                }
-                Ok(None) => {
-                    if timer.retransmit().is_none() {
-                        return PhaseOutcome::GaveUp;
+                    Ok(None) => break,
+                    Err(e) => {
+                        // A failing socket can error instantly; sit out
+                        // the interval so it can't spin or resend early.
+                        tracing::warn!(error = %e, "dhcpv6 recv failed");
+                        tokio::time::sleep_until(deadline).await;
+                        break;
                     }
                 }
-                Err(e) => tracing::warn!(error = %e, "dhcpv6 recv failed"),
+            }
+
+            if timer.retransmit().is_none() {
+                return PhaseOutcome::GaveUp;
             }
         }
     }
@@ -545,6 +571,26 @@ mod tests {
             opts: ia_opts,
         }));
         msg
+    }
+
+    /// An Advertise refusing delegation the way a carrier gateway sends
+    /// it: server id plus a top-level NoPrefixAvail status, no IA_PD.
+    fn refused_advertise(server_duid: &[u8]) -> v6::Message {
+        let mut msg = v6::Message::new(MessageType::Advertise);
+        msg.opts_mut()
+            .insert(v6::DhcpOption::ServerId(server_duid.to_vec()));
+        msg.opts_mut()
+            .insert(v6::DhcpOption::StatusCode(v6::StatusCode {
+                status: v6::Status::NoPrefixAvail,
+                msg: String::new(),
+            }));
+        msg
+    }
+
+    fn encoded(msg: &v6::Message) -> Vec<u8> {
+        let mut buf = Vec::new();
+        msg.encode(&mut Encoder::new(&mut buf)).unwrap();
+        buf
     }
 
     fn reply_with(
@@ -784,15 +830,15 @@ mod tests {
     #[tokio::test]
     async fn full_exchange_reaches_bound_and_emits_acquired() {
         let mock = Arc::new(MockTransport::new());
-        let adv = advertise(&[9, 9, 9], "2001:db8:abcd::", 56);
-        let mut adv_buf = Vec::new();
-        adv.encode(&mut Encoder::new(&mut adv_buf)).unwrap();
-        mock.push_incoming(adv_buf);
-
-        let reply = reply_with(&[9, 9, 9], "2001:db8:abcd::", 56, 900, 1440, 3600);
-        let mut reply_buf = Vec::new();
-        reply.encode(&mut Encoder::new(&mut reply_buf)).unwrap();
-        mock.push_incoming(reply_buf);
+        mock.push_reply(encoded(&advertise(&[9, 9, 9], "2001:db8:abcd::", 56)));
+        mock.push_reply(encoded(&reply_with(
+            &[9, 9, 9],
+            "2001:db8:abcd::",
+            56,
+            900,
+            1440,
+            3600,
+        )));
 
         let (tx, mut rx) = mpsc::channel(8);
         let (state_tx, state_rx) = watch::channel(ClientStateName::Soliciting);
@@ -842,5 +888,80 @@ mod tests {
             sent.len() >= 2,
             "expected at least a Solicit and a Request to be sent"
         );
+    }
+
+    /// Spawn `client.run` against `mock`, returning the task handle, the
+    /// lease-event receiver, and the state watch.
+    fn spawn_client(
+        mock: &Arc<MockTransport>,
+    ) -> (
+        tokio::task::JoinHandle<()>,
+        mpsc::Receiver<LeaseEvent>,
+        watch::Receiver<ClientStateName>,
+    ) {
+        let (tx, rx) = mpsc::channel(8);
+        let (state_tx, state_rx) = watch::channel(ClientStateName::Soliciting);
+        let (response_tx, _response_rx) = watch::channel(None);
+        let transport: Arc<dyn Dhcp6Transport> = mock.clone();
+        let handle = tokio::spawn(async move {
+            Dhcp6Client::new(factory())
+                .run(transport, tx, state_tx, response_tx)
+                .await
+        });
+        (handle, rx, state_rx)
+    }
+
+    fn xid_of(datagram: &[u8]) -> [u8; 3] {
+        [datagram[1], datagram[2], datagram[3]]
+    }
+
+    // A gateway that answers every Solicit with NoPrefixAvail used to get
+    // a fresh Solicit per refusal (~300/s against a real one).
+    #[tokio::test(start_paused = true)]
+    async fn refusals_do_not_trigger_extra_solicits() {
+        let mock = Arc::new(MockTransport::new());
+        for _ in 0..50 {
+            mock.push_reply(encoded(&refused_advertise(&[9, 9, 9])));
+        }
+        let (handle, mut rx, state_rx) = spawn_client(&mock);
+
+        // SOL_TIMEOUT is 1 s with up to 10% jitter: inside the first
+        // interval only the initial Solicit may go out.
+        tokio::time::sleep(StdDuration::from_millis(800)).await;
+        assert_eq!(mock.sent().len(), 1, "refusals must not cause resends");
+
+        // Retransmits then follow the backoff: ~1 s, then ~2 s later.
+        tokio::time::sleep(StdDuration::from_millis(2_700)).await;
+        let sent = mock.sent();
+        assert!(
+            (2..=3).contains(&sent.len()),
+            "expected backoff-paced retransmits, got {} sends",
+            sent.len()
+        );
+        assert!(
+            sent.iter().all(|d| xid_of(d) == xid_of(&sent[0])),
+            "retransmissions must reuse the transaction id"
+        );
+        assert_eq!(*state_rx.borrow(), ClientStateName::Soliciting);
+        assert!(rx.try_recv().is_err(), "no lease event expected");
+        handle.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn advertise_for_another_transaction_is_ignored() {
+        let mock = Arc::new(MockTransport::new());
+        let (handle, _rx, state_rx) = spawn_client(&mock);
+
+        // Let the first Solicit go out, then queue a valid Advertise whose
+        // xid doesn't match it; the client sees it on its next recv.
+        tokio::time::sleep(StdDuration::from_millis(10)).await;
+        let solicit_xid = xid_of(&mock.sent()[0]);
+        let mut foreign = advertise(&[9, 9, 9], "2001:db8:abcd::", 56);
+        foreign.set_xid([solicit_xid[0] ^ 0xff, solicit_xid[1], solicit_xid[2]]);
+        mock.push_incoming(encoded(&foreign));
+
+        tokio::time::sleep(StdDuration::from_millis(2_500)).await;
+        assert_eq!(*state_rx.borrow(), ClientStateName::Soliciting);
+        handle.abort();
     }
 }
